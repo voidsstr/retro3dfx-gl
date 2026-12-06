@@ -555,16 +555,20 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
       grTexMipMapMode(GR_TMU0, ti->mmMode, ti->LODblend);
       grTexMipMapMode(GR_TMU1, ti->mmMode, ti->LODblend);
 
-      /* [retro3dfx opt/lod-bias] QUALITY: a small negative LOD bias sharpens
-       * textures on the Voodoo3 bilinear + nearest-mip path (the classic 3dfx
-       * trick), countering 16bpp softness and hiding the LOD-dither seam. The
-       * app rarely sets GL_TEXTURE_LOD_BIAS_EXT (Q3 never does), so default it.
-       * Tunable via FX_LOD_BIAS env (default -0.5); 0.0 disables. */
+      /* [retro3dfx opt/lod-bias] A forced LOD bias, OFF by default since
+       * voodoo-cleanroom 0.1.86. It was -0.5 (a sharpening bias for the Voodoo3
+       * bilinear + nearest-mip path), and it cost the Voodoo 5 6000 fill: an
+       * A/B/A on .124 (4 chips, 1024x768x32, vsync off, 2026-12-06) read RtCW
+       * 52.5 / 63.6 / 52.2 fps and Quake III 94.0 / 97.5 / 94.1 with -0.5 / 0 /
+       * -0.5. 0 is also the spec's mip choice, so the game's own textures
+       * shimmer less, and an application's GL_TEXTURE_LOD_BIAS_EXT (fxDDTexEnv)
+       * is no longer overwritten at every texture setup. FX_LOD_BIAS=<value>
+       * still forces one, for whoever wants the old sharpening. */
       {
          static float fx_default_lodbias = 1e30f;   /* read env once */
          if (fx_default_lodbias > 1e29f) {
             const char *e = getenv("FX_LOD_BIAS");
-            fx_default_lodbias = e ? (float) atof(e) : -0.5f;
+            fx_default_lodbias = e ? (float) atof(e) : 0.0f;
          }
          if (fx_default_lodbias != 0.0f) {
             grTexLodBiasValue(GR_TMU0, fx_default_lodbias);
@@ -604,13 +608,13 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
       grTexFilterMode(tmu, ti->minFilt, ti->maxFilt);
       grTexMipMapMode(tmu, ti->mmMode, FXFALSE);
 
-      /* [retro3dfx opt/lod-bias] default sharpening bias on the active TMU
-       * (the Voodoo3 single-TMU path; see the double-TMU block above). */
+      /* [retro3dfx opt/lod-bias] the forced bias on the active TMU, OFF by
+       * default since 0.1.86 (see the double-TMU block above for why). */
       {
          static float fx_default_lodbias1 = 1e30f;
          if (fx_default_lodbias1 > 1e29f) {
             const char *e = getenv("FX_LOD_BIAS");
-            fx_default_lodbias1 = e ? (float) atof(e) : -0.5f;
+            fx_default_lodbias1 = e ? (float) atof(e) : 0.0f;
          }
          if (fx_default_lodbias1 != 0.0f)
             grTexLodBiasValue(tmu, fx_default_lodbias1);
