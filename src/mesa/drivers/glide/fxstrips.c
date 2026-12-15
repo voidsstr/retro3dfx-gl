@@ -37,7 +37,10 @@ typedef char fxs_glide_abi_check[(FXS_STRIP == GR_TRIANGLE_STRIP &&
                                   FXS_CULL_NEG == GR_CULL_NEGATIVE &&
                                   FXS_CULL_POS == GR_CULL_POSITIVE) ? 1 : -1];
 
-#define FXS_CHUNK  1024   /* triangles per classify / build / submit pass */
+/* triangles per classify / build / submit pass: 256, so that no
+ * grDrawVertexArray call carries more than 768 vertices - fxtris.c's
+ * FX_ELT_CHUNK, the batched renderer's limit (a run cannot cross a pass) */
+#define FXS_CHUNK  256
 #define FXS_REPORT 500    /* swaps between two C:\retrogl.log lines       */
 
 static int           fxs_mode;                 /* FXS_MODE_*, read once    */
