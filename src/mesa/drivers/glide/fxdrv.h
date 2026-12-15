@@ -568,7 +568,8 @@ extern void fxSetupShadowReset(void); /* [retro3dfx] drop Glide state shadow */
 
 /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW / RETROGL_EAGER_TEX (fxstatetex.h;
  * defined in fxsetup.c, read once at the first board open: -1 = not read yet,
- * 0 = off, 1 = on - every user tests `> 0`) */
+ * 0 = off, 1 = on - every user tests `> 0`). 0.1.89: RETROGL_EXT_SHADOW is
+ * on unless set to "0" / "off". */
 #include "fxstatetex.h"
 extern fxst_shadow fxst;
 extern int fxst_on;
@@ -580,6 +581,16 @@ extern fxst_pending fxst_pend;
 extern void fxTMEagerNote(GLcontext *ctx, struct gl_texture_object *tObj);
 extern void fxTMEagerFlush(GLcontext *ctx, struct gl_texture_object *keep);
 extern void fxTMEagerForget(struct gl_texture_object *tObj);
+
+/* [retro3dfx 0.1.89] RETROGL_TEXCOMPRESS (fxtexcomp.h; defined in fxsetup.c,
+ * read once with the switches above). fxtc_mode_cur: -1 = not read yet,
+ * FXTC_OFF, FXTC_GAME; fxtc_known = 0 when the value was none of the words;
+ * fxtc_stored / fxtc_kept count glTexImage levels stored compressed / kept
+ * uncompressed by "off" (fxDDTexImage2D, for the log) */
+#include "fxtexcomp.h"
+extern int fxtc_mode_cur;
+extern int fxtc_known;
+extern unsigned long fxtc_stored, fxtc_kept;
 
 /* [retro3dfx] windowed-Glide rendering (fxwindow.c) */
 #if defined(__WIN32__)

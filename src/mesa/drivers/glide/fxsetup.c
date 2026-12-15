@@ -92,19 +92,31 @@ static __inline unsigned long long fxp_rdtsc(void)
 }
 
 
-/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW=1 / RETROGL_EAGER_TEX=1 (fxstatetex.h
- * holds the decisions and the reasoning). Both are read ONCE, at the first
+/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW / RETROGL_EAGER_TEX (fxstatetex.h
+ * holds the decisions and the reasoning) and, since 0.1.89,
+ * RETROGL_TEXCOMPRESS (fxtexcomp.h). All three are read ONCE, at the first
  * board open (fxSetupShadowReset runs right after grSstWinOpen, before any
  * texture setup or glTexImage can reach this driver); -1 = not read yet, 0 =
- * off, 1 = on. Every call site tests `> 0`, so until they are read - and when
- * they are unset or anything but "1" - each site falls straight through to
- * the Glide call it always made, with the same arguments, in the same order.
+ * off, 1 = on. Every shadow/eager call site tests `> 0`, so until they are
+ * read - and when they are off - each site falls straight through to the
+ * Glide call it always made, with the same arguments, in the same order.
+ *   RETROGL_EXT_SHADOW   ON by default since 0.1.89: off only for "0"/"off"
+ *                        (fxst_shadow_switch);
+ *   RETROGL_EAGER_TEX    opt-in, as in 0.1.88: on only for exactly "1";
+ *   RETROGL_TEXCOMPRESS  unset/"1"/"game" = the default (a compressed
+ *                        internal format is stored compressed, as 0.1.86 did),
+ *                        "0"/"off" = stored uncompressed (fxtc_mode; -1, not
+ *                        read yet, means the default to fxtc_teximage).
  * fxst is global because FX_grHints_NoLock (fxglidew.c) shares it. */
 fxst_shadow fxst;
 int fxst_on = -1;
 int fxst_eager = -1;
 unsigned long fxst_eager_reason[FXST_EAGER_NREASON]; /* [0] = loaded, [-r] = skipped for r */
 unsigned long fxst_eager_bytes;
+int fxtc_mode_cur = -1;
+int fxtc_known = 1;          /* 0: RETROGL_TEXCOMPRESS held none of its words */
+unsigned long fxtc_stored;   /* glTexImage levels stored compressed (FXT1) */
+unsigned long fxtc_kept;     /* ... a compressed request stored uncompressed ("off") */
 
 static int
 fxst_env_is_1(const char *name)
@@ -118,8 +130,9 @@ void fxSetupShadowReset(void)
    /* 0xff fill = impossible register values, so first use always issues */
    memset(&fxShadow, 0xff, sizeof(fxShadow));
    if (fxst_on < 0) {
-      fxst_on = fxst_env_is_1("RETROGL_EXT_SHADOW");
+      fxst_on = fxst_shadow_switch(getenv("RETROGL_EXT_SHADOW"));
       fxst_eager = fxst_env_is_1("RETROGL_EAGER_TEX");
+      fxtc_mode_cur = fxtc_mode(getenv("RETROGL_TEXCOMPRESS"), &fxtc_known);
    }
    /* a board open / grGlideSetState replaced Glide's state behind us */
    fxst_reset(&fxst);
@@ -234,7 +247,8 @@ static void fx_sh_grColorCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
    grColorCombine(f, fac, l, o, inv);
 }
 
-/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW=1: the Napalm combine-extension calls
+/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW (on by default since 0.1.89; "0" /
+ * "off" turns it off): the Napalm combine-extension calls
  * fxsetup.h makes at every texture setup, routed through fxstatetex.h's shadow
  * (why each one is safe to skip, and why the TMU pair goes as a pair, is
  * explained there). Off, each wrapper is one test of fxst_on and then the

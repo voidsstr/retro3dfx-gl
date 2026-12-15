@@ -869,11 +869,16 @@ fxMesaCreateContext(GLuint win,
     goto errorhandler;
  }
  fxSetupShadowReset();   /* [retro3dfx] fresh Glide context = fresh registers */
- /* [retro3dfx 0.1.88] say which opt-in switches this process runs with
-  * (read once, inside the first fxSetupShadowReset); nothing when both are off */
- if (fxst_on > 0 || fxst_eager > 0)
-    rgl_log("statetex: RETROGL_EXT_SHADOW=%d RETROGL_EAGER_TEX=%d (fxstatetex.h)",
-            fxst_on > 0, fxst_eager > 0);
+ /* [retro3dfx 0.1.88/0.1.89] say which switches this process runs with (read
+  * once, inside the first fxSetupShadowReset) - every context, since the
+  * shadow is on and texture compression honoured by default */
+ rgl_log("statetex: RETROGL_EXT_SHADOW=%d%s RETROGL_EAGER_TEX=%d (fxstatetex.h)",
+         fxst_on > 0, fxst_on > 0 ? "" : " [off: the 0.1.86 combine path]", fxst_eager > 0);
+ rgl_log("texcompress: RETROGL_TEXCOMPRESS=%s%s (fxtexcomp.h)",
+         fxtc_mode_cur == FXTC_OFF
+            ? "off - a compressed internal format from glTexImage is stored uncompressed (GL_RGB/GL_RGBA)"
+            : "game - a compressed internal format from glTexImage is stored compressed (S3TC/DXTn as FXT1)",
+         fxtc_known ? "" : " [the variable holds none of 0/off/1/game: the default applies]");
 
  /* [retro3dfx] Quality defaults the stock init never sets (both free on this
   * present-bound card — see retro3dfx/REVIEW-FINDINGS.md):
@@ -1188,8 +1193,10 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
     * a pending one is dropped, never downloaded during the teardown */
    if (fxst_eager > 0)
       fxst_pend_drop(&fxst_pend);
-   /* [retro3dfx 0.1.88] totals of the opt-in switches, when one is on */
-   if (fxst_on > 0 || fxst_eager > 0) {
+   /* [retro3dfx 0.1.88/0.1.89] totals of each switch that is on (the shadow
+    * by default), and of what RETROGL_TEXCOMPRESS decided, when it decided
+    * anything - "off" that never met a compressed request changed nothing */
+   if (fxst_on > 0)
       rgl_log("statetex totals: issued/skipped cc %lu/%lu ac %lu/%lu tpair %lu/%lu "
               "ccv %lu/%lu hint %lu/%lu",
               fxst.issued[FXST_F_CC], fxst.skipped[FXST_F_CC],
@@ -1197,6 +1204,11 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxst.issued[FXST_F_TPAIR], fxst.skipped[FXST_F_TPAIR],
               fxst.issued[FXST_F_CCV], fxst.skipped[FXST_F_CCV],
               fxst.issued[FXST_F_HINT], fxst.skipped[FXST_F_HINT]);
+   if (fxtc_stored || fxtc_kept)
+      rgl_log("texcompress totals: RETROGL_TEXCOMPRESS=%s: %lu glTexImage level(s) stored "
+              "compressed, %lu compressed request(s) stored uncompressed",
+              fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept);
+   if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",
               fxst_pend.noted, fxst_pend.repeats, fxst_pend.flushed, fxst_pend.forgotten);
@@ -1324,9 +1336,10 @@ fxMesaSwapBuffers(void)
          fxp_pipeline_runs = fxp_verts = 0; fxp_pipeline_cycles = 0;
          fxp_swap_cycles = 0;
          fxp_fixup = fxp_choose = fxp_begins = 0; fxp_imm_cycles = 0;
-         /* [retro3dfx 0.1.88] with RETROGL_EXT_SHADOW and/or RETROGL_EAGER_TEX
-          * on (never otherwise, so FX_PROFILE output is unchanged when both are
-          * off): per 100 frames, the combine/hint calls that reached Glide vs
+         /* [retro3dfx 0.1.88] with RETROGL_EXT_SHADOW (on by default since
+          * 0.1.89) and/or RETROGL_EAGER_TEX on (never otherwise, so FX_PROFILE
+          * output is 0.1.86's when both are off): per 100 frames, the
+          * combine/hint calls that reached Glide vs
           * the ones the shadow skipped, the eager whole-texture downloads, and
           * every other texture upload: whole textures a bind moved in
           * (fxTMMoveInTM) plus sub-image reloads - the uploads a timedemo pays

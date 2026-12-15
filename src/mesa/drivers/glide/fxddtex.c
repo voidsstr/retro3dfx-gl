@@ -1400,39 +1400,37 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    mml->width = width * mml->wScale;
    mml->height = height * mml->hScale;
 
-#if FX_COMPRESS_S3TC_AS_FXT1_HACK
-   /* [koolsmoky] substitute FXT1 for DXTn and Legacy S3TC */
-   if (texImage->IsCompressed) {
-     switch (internalFormat) {
-     case GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
-     case GL_RGB_S3TC:
-     case GL_RGB4_S3TC:
-       internalFormat = GL_COMPRESSED_RGB_FXT1_3DFX;
-       break;
-     case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
-     case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
-     case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
-     case GL_RGBA_S3TC:
-     case GL_RGBA4_S3TC:
-       internalFormat = GL_COMPRESSED_RGBA_FXT1_3DFX;
-     }
-     texImage->IntFormat = internalFormat;
-   }
-#endif
+   /* [retro3dfx 0.1.89] RETROGL_TEXCOMPRESS: the internal format this level is
+    * stored as - one decision (fxtexcomp.h fxtc_teximage) for every
+    * glTexImage1D/2D, glCopyTexImage (swrast calls Driver.TexImage2D) and the
+    * generate-mipmap levels below, which recurse through here with the
+    * decided format. The default ("game") is what the two blocks that stood
+    * here did: [koolsmoky]'s FX_COMPRESS_S3TC_AS_FXT1_HACK stores S3TC/DXTn
+    * and legacy S3TC as FXT1 (rewriting IntFormat), FXT1 stays FXT1, and
+    * FX_TC_NAPALM - defined by no build - would store GL_COMPRESSED_RGB[A] as
+    * FXT1 on a Voodoo4/5. "off" stores each of them as its base format, GL_RGB
+    * / GL_RGBA, exactly as a plain GL_RGB / GL_RGBA request: that is the
+    * format fxDDChooseTextureFormat gets below and the level's IntFormat from
+    * here on. IsCompressed is Mesa's own is_compressed_format() unless the
+    * decision changed it. */
+   {
 #if FX_TC_NAPALM
-   if (fxMesa->type >= GR_SSTTYPE_Voodoo4) {
-      GLenum texNapalm = 0;
-      if (internalFormat == GL_COMPRESSED_RGB) {
-         texNapalm = GL_COMPRESSED_RGB_FXT1_3DFX;
-      } else if (internalFormat == GL_COMPRESSED_RGBA) {
-         texNapalm = GL_COMPRESSED_RGBA_FXT1_3DFX;
-      }
-      if (texNapalm) {
-         texImage->IntFormat = internalFormat = texNapalm;
-         texImage->IsCompressed = GL_TRUE;
-      }
-   }
+      const int tcNapalm = (fxMesa->type >= GR_SSTTYPE_Voodoo4);
+#else
+      const int tcNapalm = 0;
 #endif
+      const fxtc_store tc = fxtc_teximage(fxtc_mode_cur, (unsigned int) internalFormat,
+                                          FX_COMPRESS_S3TC_AS_FXT1_HACK, tcNapalm);
+      if (tc.format != (unsigned int) internalFormat)
+         texImage->IntFormat = internalFormat = (GLint) tc.format;
+      texImage->IsCompressed = tc.compressed ? GL_TRUE : GL_FALSE;
+      if (!tc.compressed)
+         texImage->CompressedSize = 0;
+      if (tc.kept)
+         fxtc_kept++;
+      else if (tc.compressed)
+         fxtc_stored++;
+   }
 
    /* choose the texture format */
    assert(ctx->Driver.ChooseTextureFormat);
