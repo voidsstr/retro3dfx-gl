@@ -118,6 +118,25 @@ int fxtc_known = 1;          /* 0: RETROGL_TEXCOMPRESS held none of its words */
 unsigned long fxtc_stored;   /* glTexImage levels stored compressed (FXT1) */
 unsigned long fxtc_kept;     /* ... a compressed request stored uncompressed ("off") */
 
+/* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h holds the decision and the
+ * reasoning). Read ONCE like the switches above, but at its first use rather
+ * than in fxSetupShadowReset: the pixel format is chosen (wglChoosePixelFormat)
+ * before wglCreateContext opens the board, so the first board open would be
+ * too late. -1 = not read yet, FXC16_OFF, FXC16_ON. */
+int fxc16_on_cur = -1;
+int fxc16_known = 1;         /* 0: RETROGL_COLOR16 held a value it does not know */
+unsigned long fxc16_asked;   /* 24/32-bit requests judged with the switch on (Voodoo4/5) */
+unsigned long fxc16_to16;    /* ... matched 16-bit: the display was 16 bpp or less */
+int fxc16_last_bpp;          /* the display depth read for the last of them (0: unknown) */
+
+int
+fxColor16Switch(void)
+{
+   if (fxc16_on_cur < 0)
+      fxc16_on_cur = fxc16_switch(getenv("RETROGL_COLOR16"), &fxc16_known);
+   return fxc16_on_cur;
+}
+
 static int
 fxst_env_is_1(const char *name)
 {

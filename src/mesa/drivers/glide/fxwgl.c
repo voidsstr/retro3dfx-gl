@@ -1127,6 +1127,25 @@ static int pfd_tablen (void)
         : sizeof(pix) / sizeof(pix[0]);   /* full table */
 }
 
+/* [retro3dfx 0.1.90] RETROGL_COLOR16: the bits per pixel of the display mode
+ * the game is in now - a fullscreen game has already set it with
+ * ChangeDisplaySettings (Quake II's gl_bitdepth) before it asks for a pixel
+ * format. EnumDisplaySettingsA, which 0.1.89 already imports (fxBestRefresh),
+ * so the import table does not change. 0 when Windows cannot say, which
+ * fxc16_color_bits() treats as "not 16-bit" (the 0.1.89 answer). Called only
+ * when fxc16_needs_display() says so: never with the switch off. */
+static int
+rgl_display_bpp(void)
+{
+   DEVMODEA dm;
+
+   memset(&dm, 0, sizeof(dm));
+   dm.dmSize = sizeof(dm);
+   if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm))
+      return 0;
+   return (int) dm.dmBitsPerPel;
+}
+
 GLAPI int GLAPIENTRY
 wglChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR * ppfd)
 {
@@ -1150,7 +1169,30 @@ wglChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR * ppfd)
       * `qt_valid_pix > 2`, but once we expose the V3 alpha PFDs (tablen 2->4)
       * that heuristic wrongly reports "has 32-bit" on a Voodoo3 and remaps Q2's
       * request to a nonexistent 32-bit format. Test the board type directly. */
-     pfd.cColorBits = (fxMesaSelectCurrentBoard(0) >= GR_SSTTYPE_Voodoo4) ? 32 : 16;
+     /* [retro3dfx 0.1.90] ...and with RETROGL_COLOR16=1 a Voodoo4/5 gets 16-bit
+      * too when the display the game is in has 16 bits per pixel or fewer:
+      * Quake II asks for a fixed 24-bit format whatever gl_bitdepth says, and
+      * gl_bitdepth 16 only sets that display - which a period ICD's
+      * display-following formats turned into a 16-bit context (fxcolor16.h).
+      * The display is read only for the switch; off, this is 0.1.89's remap,
+      * call for call. The depth rule below then asks for a 16-bit Z. */
+     const int c16req = pfd.cColorBits;
+     const int c16napalm = (fxMesaSelectCurrentBoard(0) >= GR_SSTTYPE_Voodoo4);
+     const int c16on = fxColor16Switch();
+     const int c16judge = fxc16_needs_display(c16req, c16napalm, c16on);
+     const int c16bpp = c16judge ? rgl_display_bpp() : 0;
+
+     pfd.cColorBits = fxc16_color_bits(c16req, c16napalm, c16on, c16bpp);
+     if (c16judge) {
+        fxc16_asked++;
+        if (pfd.cColorBits == 16)
+           fxc16_to16++;
+        fxc16_last_bpp = c16bpp;
+        rgl_log("wglChoosePixelFormat: RETROGL_COLOR16=1: the display is %d bpp%s -> the %d-bit "
+                "request is matched as %d-bit", c16bpp,
+                c16bpp ? "" : " (unknown: EnumDisplaySettings failed)",
+                c16req, (int)pfd.cColorBits);
+     }
   }
   if (pfd.cColorBits == 32) {
      pfd.cDepthBits = 24;

@@ -879,6 +879,24 @@ fxMesaCreateContext(GLuint win,
             ? "off - a compressed internal format from glTexImage is stored uncompressed (GL_RGB/GL_RGBA)"
             : "game - a compressed internal format from glTexImage is stored compressed (S3TC/DXTn as FXT1)",
          fxtc_known ? "" : " [the variable holds none of 0/off/1/game: the default applies]");
+ /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
+  * request reached wglChoosePixelFormat first. On, say what it did in this
+  * process, and when nothing reached the remap - a game that picks its format
+  * itself (Quake III), or opengl32 choosing for the system ICD - that it had
+  * no effect; this context's own depth is the colDepth/pixFmt line above. */
+ if (fxColor16Switch() <= 0)
+    rgl_log("color16: RETROGL_COLOR16=off - a 24/32-bit pixel-format request is 32-bit on a "
+            "Voodoo4/5 whatever the display (0.1.89)%s (fxcolor16.h)",
+            fxc16_known ? "" : " [the variable holds a value other than 0/1: off applies]");
+ else if (!fxc16_asked)
+    rgl_log("color16: RETROGL_COLOR16=1, but no 24/32-bit request has reached this ICD's "
+            "wglChoosePixelFormat (the game picked its format itself, or opengl32 did for the "
+            "system ICD): no effect on this context's format (fxcolor16.h)");
+ else
+    rgl_log("color16: RETROGL_COLOR16=1 - a 24/32-bit pixel-format request on a display of 16 bpp "
+            "or less is matched as 16-bit (RGB565, 16-bit Z): %lu request(s) judged, %lu matched "
+            "16-bit, the last on a %d-bpp display (fxcolor16.h)",
+            fxc16_asked, fxc16_to16, fxc16_last_bpp);
 
  /* [retro3dfx] Quality defaults the stock init never sets (both free on this
   * present-bound card — see retro3dfx/REVIEW-FINDINGS.md):

@@ -592,6 +592,20 @@ extern int fxtc_mode_cur;
 extern int fxtc_known;
 extern unsigned long fxtc_stored, fxtc_kept;
 
+/* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h; defined in fxsetup.c).
+ * fxColor16Switch() reads it ONCE, at its first use - the first 24/32-bit
+ * request in wglChoosePixelFormat, else the first board open's log line:
+ * fxc16_on_cur -1 = not read yet, FXC16_OFF, FXC16_ON; fxc16_known = 0 when
+ * the value was not understood (off applies). fxc16_asked / fxc16_to16 count
+ * the 24/32-bit requests the switch judged and the ones it matched 16-bit,
+ * fxc16_last_bpp is the display depth it read last (for the log) */
+#include "fxcolor16.h"
+extern int fxc16_on_cur;
+extern int fxc16_known;
+extern unsigned long fxc16_asked, fxc16_to16;
+extern int fxc16_last_bpp;
+extern int fxColor16Switch(void);
+
 /* [retro3dfx] windowed-Glide rendering (fxwindow.c) */
 #if defined(__WIN32__)
 extern GrContext_t fxWinOpen(fxMesaContext fxMesa, FxU32 hWnd, int w, int h, int wantAux);
