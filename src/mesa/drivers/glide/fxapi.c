@@ -893,6 +893,8 @@ fxMesaCreateContext(GLuint win,
             ? "force - as game, and a plain RGB/RGBA 2D glTexImage level is stored as FXT1 too;"
               " a texture the game updates in place (glTexSubImage2D/glCopyTexSubImage2D into it,"
               " glCopyTexImage2D, a same-size re-upload) goes back to uncompressed and stays so"
+              " while the writes keep coming - one specified anew more than 64 swaps after its"
+              " last write (a reload, e.g. a map's lightmaps) may be FXT1 again"
             : "game - a compressed RGB/RGBA internal format from a 2D glTexImage is stored as FXT1"
               " (S3TC/DXTn, FXT1, GL_COMPRESSED_RGB[A]); generic alpha/luminance/intensity stay"
               " uncompressed",
@@ -1257,12 +1259,14 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                                fxtc_fkept[FXTC_WHY_SIZE] + fxtc_fkept[FXTC_WHY_MIXED];
       if (fxtc_stored || fxtc_nofxt1 || fxtc_forced || fk || fxtc_unforced || fxtc_unforce_fail)
          rgl_log("texcompress totals: RETROGL_TEXCOMPRESS=force: %lu plain RGB/RGBA glTexImage "
-                 "level(s) forced to FXT1, %lu kept uncompressed (texture updated in place %lu, "
-                 "framebuffer copy %lu, same-size re-upload %lu, mixed with another storage %lu, "
-                 "1D %lu, size %lu), %lu forced level(s) converted back to uncompressed in %lu "
-                 "texture(s)%s; %lu compressed request(s) stored compressed (FXT1), %lu FXT1 has "
+                 "level(s) forced to FXT1 (%lu of them specified again more than %lu swaps after "
+                 "the texture's last write - a reload), %lu kept uncompressed (texture updated in "
+                 "place %lu, framebuffer copy %lu, same-size re-upload %lu, mixed with another "
+                 "storage %lu, 1D %lu, size %lu), %lu forced level(s) back to uncompressed in %lu "
+                 "turn-back(s)%s; %lu compressed request(s) stored compressed (FXT1), %lu FXT1 has "
                  "no form for stored uncompressed",
-                 fxtc_forced, fk, fxtc_fkept[FXTC_WHY_INPLACE], fxtc_fkept[FXTC_WHY_COPY],
+                 fxtc_forced, fxtc_reforced, FXTC_QUICK_SWAPS, fk,
+                 fxtc_fkept[FXTC_WHY_INPLACE], fxtc_fkept[FXTC_WHY_COPY],
                  fxtc_fkept[FXTC_WHY_RESPEC], fxtc_fkept[FXTC_WHY_MIXED],
                  fxtc_fkept[FXTC_WHY_TARGET], fxtc_fkept[FXTC_WHY_SIZE],
                  fxtc_unforced, fxtc_unforced_tex,

@@ -120,7 +120,7 @@ static __inline unsigned long long fxp_rdtsc(void)
  *                        until the game updates the texture in place
  *                        (fxtexcomp.h); fxtc_forced / fxtc_fkept[why] /
  *                        fxtc_unforced / fxtc_unforced_tex / fxtc_unforce_fail
- *                        count what it did (fxddtex.c).
+ *                        / fxtc_reforced count what it did (fxddtex.c).
  * fxst is global because FX_grHints_NoLock (fxglidew.c) shares it. */
 fxst_shadow fxst;
 int fxst_on = -1;
@@ -138,6 +138,7 @@ unsigned long fxtc_fkept[FXTC_WHY_N]; /* ... left uncompressed, by FXTC_WHY_* */
 unsigned long fxtc_unforced; /* ... forced levels re-stored uncompressed */
 unsigned long fxtc_unforced_tex;  /* ... the textures those belonged to */
 unsigned long fxtc_unforce_fail;  /* ... forced levels that could not go back (no memory) */
+unsigned long fxtc_reforced; /* [0.1.92 review] ... forced levels the first 0.1.92 build kept (a reload) */
 
 /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h holds the decision and the
  * reasoning). Read ONCE like the switches above, but at its first use rather

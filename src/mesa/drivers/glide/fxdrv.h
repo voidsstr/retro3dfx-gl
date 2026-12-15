@@ -270,6 +270,14 @@ typedef struct
    GLint fxtcAsked;
    GLenum fxtcSrcFormat, fxtcSrcType;
    GLuint fxtcPlain;
+   /* [retro3dfx 0.1.92 review] force only, like the fields above: rgl_swaps at
+    * the level's last write - its glTexImage2D / glCopyTexImage2D /
+    * glCompressedTexImage2D specification, and in a texture carrying the
+    * in-place mark a glTexSubImage2D / glCopyTexSubImage2D into it - which
+    * tells an update in place from a reload (fxtexcomp.h FXTC_QUICK_SWAPS).
+    * Kept here, not in tfxTexInfo, whose size the 0.1.92 flag left unchanged
+    * (it took a padding byte): no function outside force mode changes. */
+   unsigned long fxtcWriteSwap;
 }
 tfxMipMapLevel;
 
@@ -313,8 +321,11 @@ typedef struct tfxTexInfo_t
    GLboolean padded;
 
    GLboolean fxtcInplace;	/* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force only:
-				 * the application updated this texture in place
-				 * (fxtexcomp.h) - no level of it is forced again */
+				 * the application updates this texture in place
+				 * (fxtexcomp.h) - no level of it is forced while
+				 * the writes keep coming; [0.1.92 review] a
+				 * specification more than FXTC_QUICK_SWAPS swaps
+				 * after its last write clears it (a reload) */
 }
 tfxTexInfo;
 
@@ -613,13 +624,18 @@ extern unsigned long fxtc_stored, fxtc_kept;
 /* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force (FXTC_FORCE): fxtc_forced counts
  * the plain RGB/RGBA glTexImage levels stored as FXT1, fxtc_fkept[why] the ones
  * left uncompressed by reason (fxtexcomp.h FXTC_WHY_*; [0] unused),
- * fxtc_unforced the forced levels re-stored uncompressed when their texture was
- * updated in place or mixed, fxtc_unforced_tex those textures,
+ * fxtc_unforced the forced levels that went back to uncompressed when their
+ * texture was updated in place or mixed (decoded, or - [0.1.92 review] - the
+ * forced level itself re-specified uncompressed as an update in place),
+ * fxtc_unforced_tex those turn-backs (one per texture each time),
  * fxtc_unforce_fail the levels that could not get the memory to go back (left
- * FXT1). fxtcForceInstall (fxddtex.c) puts the in-place wrappers in the
- * context's dispatch - called only in force mode, on a Voodoo4/5. */
+ * FXT1), and [0.1.92 review] fxtc_reforced the forced levels that the first
+ * 0.1.92 build would have kept (a reload after FXTC_QUICK_SWAPS).
+ * fxtcForceInstall (fxddtex.c) puts the in-place wrappers in the context's
+ * dispatch - called only in force mode, on a Voodoo4/5. */
 extern unsigned long fxtc_forced, fxtc_fkept[FXTC_WHY_N];
 extern unsigned long fxtc_unforced, fxtc_unforced_tex, fxtc_unforce_fail;
+extern unsigned long fxtc_reforced;
 extern void fxtcForceInstall(GLcontext *ctx);
 
 /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h; defined in fxsetup.c).

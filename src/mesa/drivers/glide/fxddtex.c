@@ -1439,12 +1439,18 @@ fxtc_unforce_level(GLcontext *ctx, struct gl_texture_image *img)
 /* every forced level of tObj but `skip` back to uncompressed (the texture
  * leaves texture memory and is validated and downloaded again at its next
  * use); mark: the texture is updated in place from now on - none of its
- * levels is forced again. `why` names the cause in the log, which carries the
- * first 16 textures turned back and every 256th after (a game force-killed at
- * its quit never writes the context's totals). */
+ * levels is forced while the game keeps writing it (fxtexcomp.h
+ * FXTC_QUICK_SWAPS). self [0.1.92 review]: 1 when level `skip` itself held a
+ * forced image that the specification being made replaces uncompressed as an
+ * update in place (a quick same-size re-upload, a framebuffer copy) - it goes
+ * back to uncompressed too, so it is counted and logged with the others (the
+ * first 0.1.92 build logged a single-level texture's turn-back nowhere). `why`
+ * names the cause in the log, which carries the first 16 turn-backs and every
+ * 256th after (a game force-killed at its quit never writes the context's
+ * totals). */
 static void
 fxtc_unforce_object(GLcontext *ctx, struct gl_texture_object *tObj, GLint skip,
-                    GLboolean mark, const char *why)
+                    GLboolean mark, GLint self, const char *why)
 {
    tfxTexInfo *ti = fxTMGetTexInfo(tObj);
    GrTextureFormat_t glideFormat = 0;
@@ -1472,16 +1478,18 @@ fxtc_unforce_object(GLcontext *ctx, struct gl_texture_object *tObj, GLint skip,
                    "memory to go back and stay FXT1", (unsigned) tObj->Name, why, bad);
    }
    if (n) {
-      fxtc_unforced += n;
-      fxtc_unforced_tex++;
       ti->info.format = glideFormat;
       tObj->Complete = GL_FALSE;      /* its texel formats changed: Mesa re-tests */
       fxTexInvalidate(ctx, tObj);
       ctx->NewState |= _NEW_TEXTURE;
+   }
+   if (n + self) {
+      fxtc_unforced += n + self;
+      fxtc_unforced_tex++;
       if (fxtc_unforced_tex <= 16 || (fxtc_unforced_tex & 255) == 0)
          rgl_log_x("texcompress: force: texture %u %s - %d forced level(s) back to "
                    "uncompressed (texture #%lu turned back, %lu level(s) forced so far)",
-                   (unsigned) tObj->Name, why, n, fxtc_unforced_tex, fxtc_forced);
+                   (unsigned) tObj->Name, why, n + self, fxtc_unforced_tex, fxtc_forced);
    }
 }
 
@@ -1489,7 +1497,11 @@ fxtc_unforce_object(GLcontext *ctx, struct gl_texture_object *tObj, GLint skip,
  * of texObj asked as internalFormat from format/type. wasForced / oldW /
  * oldH: what the level held before (read before fxTexGetInfo). *plainOut:
  * fxDDChooseTextureFormat's answer for the request - the plain level 0.1.91
- * makes - for a plain RGB/RGBA request, else NULL. Returns lv. */
+ * makes - for a plain RGB/RGBA request, else NULL. [0.1.92 review] The ages,
+ * in SwapBuffers: of the texture's last write - the newest
+ * tfxMipMapLevel.fxtcWriteSwap among this level's previous write (Mesa has
+ * freed its texels already, the record is still here) and the levels that
+ * hold an image - and of this level's previous specification. Returns lv. */
 static const fxtc_lvl *
 fxtc_force_inputs(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
                   GLint internalFormat, GLenum format, GLenum type,
@@ -1502,6 +1514,7 @@ fxtc_force_inputs(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
    const struct gl_texture_format *plain = NULL;
    fxtc_peer peer[MAX_TEXTURE_LEVELS];
    unsigned int fxt1 = 0;
+   unsigned long newest = rgl_swaps - mml->fxtcWriteSwap;
    GLint i;
 
    if (base) {
@@ -1516,6 +1529,8 @@ fxtc_force_inputs(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
       peer[i].forced = (peer[i].holds && fxtc_level_forced(img)) ? 1 : 0;
       peer[i].plain = m ? (unsigned int) m->fxtcPlain : 0;
       peer[i].fxt1 = img ? (unsigned int) img->IntFormat : 0;
+      if (peer[i].holds && rgl_swaps - m->fxtcWriteSwap < newest)
+         newest = rgl_swaps - m->fxtcWriteSwap;
    }
    lv->w = (unsigned int) mml->width;
    lv->h = (unsigned int) mml->height;
@@ -1524,24 +1539,36 @@ fxtc_force_inputs(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
    lv->respec = (wasForced && oldW == mml->width && oldH == mml->height) ? 1 : 0;
    lv->peers = fxtc_peers(peer, MAX_TEXTURE_LEVELS, level,
                           plain ? (unsigned int) plain->MesaFormat : 0, fxt1);
+   lv->inplace_age = lv->inplace ? newest : 0;
+   lv->respec_age = lv->respec ? rgl_swaps - mml->fxtcWriteSwap : 0;
    *plainOut = plain;
    return lv;
 }
 
-/* act on the decision before the level is stored: the texture's other forced
+/* act on the decision before the level is stored: [0.1.92 review] an expired
+ * in-place mark cleared (tc->expire: a reload); the texture's other forced
  * levels back to uncompressed (tc->unforce) and/or the texture marked updated
- * in place (tc->mark); the level's own force record; the kept count */
+ * in place (tc->mark) - the level's own forced image counted with them when
+ * the mark is what ends it (wasForced); the level's write time and its own
+ * force record; the kept count, and a level forced again (tc->again) counted
+ * and logged */
 static void
 fxtc_force_apply(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
-                 tfxMipMapLevel *mml, const fxtc_store *tc,
-                 GLint internalFormat, GLenum format, GLenum type,
+                 tfxMipMapLevel *mml, const fxtc_store *tc, const fxtc_lvl *lv,
+                 GLboolean wasForced, GLint internalFormat, GLenum format, GLenum type,
                  const struct gl_texture_format *plain)
 {
+   tfxTexInfo *ti = fxTMGetTexInfo(texObj);
+
+   if (tc->expire && ti)
+      ti->fxtcInplace = GL_FALSE;
    if (tc->unforce || tc->mark)
       fxtc_unforce_object(ctx, texObj, level, tc->mark ? GL_TRUE : GL_FALSE,
+                          (tc->mark && wasForced) ? 1 : 0,
                           !tc->mark ? "given a level stored another way"
                           : fxtc_copying ? "drawn from the framebuffer (glCopyTexImage2D)"
-                          : "re-uploaded at the same size");
+                          : "re-uploaded at the same size soon after its last upload");
+   mml->fxtcWriteSwap = rgl_swaps;
    mml->fxtcForced = tc->forced ? GL_TRUE : GL_FALSE;
    if (tc->forced) {
       mml->fxtcAsked = internalFormat;
@@ -1552,6 +1579,15 @@ fxtc_force_apply(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
          rgl_log_x("texcompress: force: the first plain level stored as FXT1 - texture %u "
                    "level %d, %dx%d, asked 0x%x, stored 0x%x", (unsigned) texObj->Name, level,
                    (int) mml->width, (int) mml->height, (unsigned) internalFormat, tc->format);
+      if (tc->again) {
+         fxtc_reforced++;
+         if (fxtc_reforced <= 16 || (fxtc_reforced & 255) == 0)
+            rgl_log_x("texcompress: force: texture %u level %d specified again %lu swap(s) after "
+                      "the texture's last write (more than %lu: a reload, not an update in place)"
+                      " - stored as FXT1 again (#%lu)", (unsigned) texObj->Name, level,
+                      lv->inplace ? lv->inplace_age : lv->respec_age, FXTC_QUICK_SWAPS,
+                      fxtc_reforced);
+      }
    }
    if (tc->fkept && tc->why > 0 && tc->why < FXTC_WHY_N)
       fxtc_fkept[tc->why]++;
@@ -1566,7 +1602,10 @@ fxtc_force_apply(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
  * uncompressed first (flushing what was drawn with it), and the call then
  * meets a plain level, exactly as with every other mode. A call Mesa refuses
  * outright (inside glBegin/glEnd, a level out of range, nothing to write) is
- * passed on untouched. */
+ * passed on untouched. [0.1.92 review] A call into a texture that carries the
+ * in-place mark, or into a forced level, records the write's time on that
+ * level (tfxMipMapLevel.fxtcWriteSwap): the mark lives while such writes keep
+ * coming (fxtexcomp.h FXTC_QUICK_SWAPS). */
 static void (GLAPIENTRYP fxtc_next_TexSubImage2D)(GLenum target, GLint level,
    GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format,
    GLenum type, const GLvoid *pixels);
@@ -1582,6 +1621,8 @@ fxtc_before_subimage(GLenum target, GLint level, GLsizei width, GLsizei height)
    GET_CURRENT_CONTEXT(ctx);
    struct gl_texture_object *tObj;
    struct gl_texture_image *img;
+   const tfxTexInfo *ti;
+   GLboolean forced;
 
    if (!ctx || target != GL_TEXTURE_2D || level < 0 || level >= MAX_TEXTURE_LEVELS ||
        width <= 0 || height <= 0 ||
@@ -1589,10 +1630,16 @@ fxtc_before_subimage(GLenum target, GLint level, GLsizei width, GLsizei height)
       return;
    tObj = ctx->Texture.Unit[ctx->Texture.CurrentUnit].Current2D;
    img = tObj ? tObj->Image[0][level] : NULL;
-   if (!img || !fxtc_level_forced(img))
+   if (!img || !FX_MIPMAP_DATA(img))
+      return;
+   ti = fxTMGetTexInfo(tObj);
+   forced = fxtc_level_forced(img);
+   if (forced || (ti && ti->fxtcInplace))
+      FX_MIPMAP_DATA(img)->fxtcWriteSwap = rgl_swaps;
+   if (!forced)
       return;
    FLUSH_VERTICES(ctx, _NEW_TEXTURE);
-   fxtc_unforce_object(ctx, tObj, -1, GL_TRUE, "updated in place (glTexSubImage2D/glCopyTexSubImage2D)");
+   fxtc_unforce_object(ctx, tObj, -1, GL_TRUE, 0, "updated in place (glTexSubImage2D/glCopyTexSubImage2D)");
 }
 
 static void GLAPIENTRY
@@ -1743,10 +1790,13 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
     * hands the decision the level as force sees it (fxtc_force_inputs) and
     * acts on its answer before the level is stored (fxtc_force_apply): a plain
     * RGB/RGBA request comes back as FXT1, compressed - stored below exactly as
-    * an S3TC request is - unless the texture is updated in place or mixed,
-    * and the texture's other forced levels go back to uncompressed when this
-    * one is not forced. In every other mode, and below a Voodoo4, the force
-    * input is NULL and the answer is 0.1.91's, field for field. */
+    * an S3TC request is - unless the texture is being updated in place (its
+    * writes come within FXTC_QUICK_SWAPS SwapBuffers of each other; a
+    * specification after a longer quiet is a reload, decided afresh - the
+    * 0.1.92 review) or mixed, and the texture's other forced levels go back to
+    * uncompressed when this one is not forced. In every other mode, and below
+    * a Voodoo4, the force input is NULL and the answer is 0.1.91's, field for
+    * field. */
    {
       const int tcNapalm = (fxMesa->type >= GR_SSTTYPE_Voodoo4 && target == GL_TEXTURE_2D);
       const struct gl_texture_format *fxtcPlain = NULL;
@@ -1758,8 +1808,8 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
       const fxtc_store tc = fxtc_teximage(fxtc_mode_cur, (unsigned int) internalFormat,
                                           FX_COMPRESS_S3TC_AS_FXT1_HACK, tcNapalm, fxtcForce);
       if (fxtcForce)
-         fxtc_force_apply(ctx, texObj, level, mml, &tc, internalFormat, format, type,
-                          fxtcPlain);
+         fxtc_force_apply(ctx, texObj, level, mml, &tc, fxtcForce, fxtcWas, internalFormat,
+                          format, type, fxtcPlain);
       if (tc.format != (unsigned int) internalFormat)
          texImage->IntFormat = internalFormat = (GLint) tc.format;
       texImage->IsCompressed = tc.compressed ? GL_TRUE : GL_FALSE;
@@ -2079,7 +2129,8 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
     * texture is forced whole or not at all) */
    if (fxtc_mode_cur == FXTC_FORCE) {
       mml->fxtcForced = GL_FALSE;
-      fxtc_unforce_object(ctx, texObj, level, GL_FALSE, "given a glCompressedTexImage2D level");
+      mml->fxtcWriteSwap = rgl_swaps;      /* [0.1.92 review] a write, as any specification */
+      fxtc_unforce_object(ctx, texObj, level, GL_FALSE, 0, "given a glCompressedTexImage2D level");
    }
 
    fxTexGetInfo(width, height, NULL, NULL, NULL, NULL,
