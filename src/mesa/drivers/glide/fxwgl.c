@@ -83,6 +83,21 @@ rgl_maybe_arm_x(const char *why)
    rgl_maybe_arm(why);
 }
 
+/* [retro3dfx 0.1.92] rgl_log for fxddtex.c (RETROGL_TEXCOMPRESS=force's
+ * first-forced and turned-back lines - a game force-killed at its quit never
+ * writes the context's totals) */
+void
+rgl_log_x(const char *fmt, ...)
+{
+   char buf[512];
+   va_list ap;
+   va_start(ap, fmt);
+   _vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+   va_end(ap);
+   buf[sizeof(buf) - 1] = 0;
+   rgl_log("%s", buf);
+}
+
 int
 rgl_sync_level_x(void)
 {

@@ -889,10 +889,14 @@ fxMesaCreateContext(GLuint win,
             ? "n/a - this board advertises no texture compression (only a Voodoo4/5 does)"
             : fxtc_mode_cur == FXTC_OFF
             ? "off - a compressed internal format from glTexImage is stored uncompressed (GL_RGB/GL_RGBA)"
+            : fxtc_mode_cur == FXTC_FORCE
+            ? "force - as game, and a plain RGB/RGBA 2D glTexImage level is stored as FXT1 too;"
+              " a texture the game updates in place (glTexSubImage2D/glCopyTexSubImage2D into it,"
+              " glCopyTexImage2D, a same-size re-upload) goes back to uncompressed and stays so"
             : "game - a compressed RGB/RGBA internal format from a 2D glTexImage is stored as FXT1"
               " (S3TC/DXTn, FXT1, GL_COMPRESSED_RGB[A]); generic alpha/luminance/intensity stay"
               " uncompressed",
-         fxtc_known ? "" : " [the variable holds none of 0/off/1/game: the default applies]");
+         fxtc_known ? "" : " [the variable holds none of 0/off/1/game/force: the default applies]");
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
   * process, and when nothing reached the remap - a game that picks its format
@@ -1047,6 +1051,11 @@ fxMesaCreateContext(GLuint win,
       str = "fxDDInitFxMesaContext";
       goto errorhandler;
    }
+   /* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force only: the in-place-update
+    * wrappers into this context's execute table (fxddtex.c fxtcForceInstall);
+    * in every other mode the table stays exactly as Mesa built it */
+   if (fxtc_mode_cur == FXTC_FORCE && fxMesa->type >= GR_SSTTYPE_Voodoo4)
+      fxtcForceInstall(ctx);
 
 
    fxMesa->glBuffer = _mesa_create_framebuffer(fxMesa->glVis,
@@ -1238,7 +1247,29 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxst.issued[FXST_F_TPAIR], fxst.skipped[FXST_F_TPAIR],
               fxst.issued[FXST_F_CCV], fxst.skipped[FXST_F_CCV],
               fxst.issued[FXST_F_HINT], fxst.skipped[FXST_F_HINT]);
-   if (fxtc_stored || fxtc_kept || fxtc_nofxt1)
+   /* [retro3dfx 0.1.92] "force" says, on the same line, what it did to the
+    * plain RGB/RGBA levels: forced to FXT1, kept uncompressed (by reason,
+    * fxtexcomp.h FXTC_WHY_*), and converted back when their texture was
+    * updated in place - the other modes' line is 0.1.91's */
+   if (fxtc_mode_cur == FXTC_FORCE) {
+      const unsigned long fk = fxtc_fkept[FXTC_WHY_TARGET] + fxtc_fkept[FXTC_WHY_INPLACE] +
+                               fxtc_fkept[FXTC_WHY_COPY] + fxtc_fkept[FXTC_WHY_RESPEC] +
+                               fxtc_fkept[FXTC_WHY_SIZE] + fxtc_fkept[FXTC_WHY_MIXED];
+      if (fxtc_stored || fxtc_nofxt1 || fxtc_forced || fk || fxtc_unforced || fxtc_unforce_fail)
+         rgl_log("texcompress totals: RETROGL_TEXCOMPRESS=force: %lu plain RGB/RGBA glTexImage "
+                 "level(s) forced to FXT1, %lu kept uncompressed (texture updated in place %lu, "
+                 "framebuffer copy %lu, same-size re-upload %lu, mixed with another storage %lu, "
+                 "1D %lu, size %lu), %lu forced level(s) converted back to uncompressed in %lu "
+                 "texture(s)%s; %lu compressed request(s) stored compressed (FXT1), %lu FXT1 has "
+                 "no form for stored uncompressed",
+                 fxtc_forced, fk, fxtc_fkept[FXTC_WHY_INPLACE], fxtc_fkept[FXTC_WHY_COPY],
+                 fxtc_fkept[FXTC_WHY_RESPEC], fxtc_fkept[FXTC_WHY_MIXED],
+                 fxtc_fkept[FXTC_WHY_TARGET], fxtc_fkept[FXTC_WHY_SIZE],
+                 fxtc_unforced, fxtc_unforced_tex,
+                 fxtc_unforce_fail ? " [some could not get the memory and stayed FXT1]" : "",
+                 fxtc_stored, fxtc_nofxt1);
+   }
+   else if (fxtc_stored || fxtc_kept || fxtc_nofxt1)
       rgl_log("texcompress totals: RETROGL_TEXCOMPRESS=%s: %lu glTexImage level(s) stored "
               "compressed (FXT1), %lu compressed request(s) stored uncompressed by \"off\", "
               "%lu compressed request(s) FXT1 has no form for (generic alpha/luminance/"

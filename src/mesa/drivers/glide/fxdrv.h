@@ -261,6 +261,15 @@ typedef struct
 				 * carried data, or a glTexSubImage covered the whole
 				 * level), so an eager download would not send garbage
 				 * (fxstatetex.h fxst_eager_levels) */
+   /* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force only - never written in any
+    * other mode (0 from the CALLOC): the level holds a plain RGB/RGBA image
+    * force stored as FXT1, and what turning it back needs - the glTexImage2D's
+    * internal format and source format/type (fxDDChooseTextureFormat reads
+    * all three) and the MesaFormat that choice gave (fxtexcomp.h fxtc_peers) */
+   GLboolean fxtcForced;
+   GLint fxtcAsked;
+   GLenum fxtcSrcFormat, fxtcSrcType;
+   GLuint fxtcPlain;
 }
 tfxMipMapLevel;
 
@@ -302,6 +311,10 @@ typedef struct tfxTexInfo_t
    GLboolean validated;
 
    GLboolean padded;
+
+   GLboolean fxtcInplace;	/* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force only:
+				 * the application updated this texture in place
+				 * (fxtexcomp.h) - no level of it is forced again */
 }
 tfxTexInfo;
 
@@ -586,7 +599,8 @@ extern void fxTMEagerForget(struct gl_texture_object *tObj);
 
 /* [retro3dfx 0.1.89] RETROGL_TEXCOMPRESS (fxtexcomp.h; defined in fxsetup.c,
  * read once with the switches above). fxtc_mode_cur: -1 = not read yet,
- * FXTC_OFF, FXTC_GAME; fxtc_known = 0 when the value was none of the words;
+ * FXTC_OFF, FXTC_GAME, FXTC_FORCE (0.1.92); fxtc_known = 0 when the value was
+ * none of the words;
  * fxtc_stored / fxtc_kept / fxtc_nofxt1 count the compressed requests
  * glTexImage stored as FXT1 / kept uncompressed by "off" / stored
  * uncompressed in either mode because FXT1 has no form for them
@@ -596,6 +610,17 @@ extern int fxtc_mode_cur;
 extern unsigned long fxtc_nofxt1;
 extern int fxtc_known;
 extern unsigned long fxtc_stored, fxtc_kept;
+/* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force (FXTC_FORCE): fxtc_forced counts
+ * the plain RGB/RGBA glTexImage levels stored as FXT1, fxtc_fkept[why] the ones
+ * left uncompressed by reason (fxtexcomp.h FXTC_WHY_*; [0] unused),
+ * fxtc_unforced the forced levels re-stored uncompressed when their texture was
+ * updated in place or mixed, fxtc_unforced_tex those textures,
+ * fxtc_unforce_fail the levels that could not get the memory to go back (left
+ * FXT1). fxtcForceInstall (fxddtex.c) puts the in-place wrappers in the
+ * context's dispatch - called only in force mode, on a Voodoo4/5. */
+extern unsigned long fxtc_forced, fxtc_fkept[FXTC_WHY_N];
+extern unsigned long fxtc_unforced, fxtc_unforced_tex, fxtc_unforce_fail;
+extern void fxtcForceInstall(GLcontext *ctx);
 
 /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h; defined in fxsetup.c).
  * fxColor16Switch() reads it ONCE, at its first use - the first 24/32-bit

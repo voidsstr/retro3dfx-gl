@@ -115,6 +115,12 @@ static __inline unsigned long long fxp_rdtsc(void)
  *                        compressed request: stored as FXT1, kept uncompressed
  *                        by "off", and one neither mode compresses (a generic
  *                        alpha/luminance/intensity format, or a 1D texture).
+ *                        "force" (0.1.92, FXTC_FORCE): game mode, and a plain
+ *                        RGB/RGBA level of a 2D texture is stored as FXT1 too
+ *                        until the game updates the texture in place
+ *                        (fxtexcomp.h); fxtc_forced / fxtc_fkept[why] /
+ *                        fxtc_unforced / fxtc_unforced_tex / fxtc_unforce_fail
+ *                        count what it did (fxddtex.c).
  * fxst is global because FX_grHints_NoLock (fxglidew.c) shares it. */
 fxst_shadow fxst;
 int fxst_on = -1;
@@ -127,6 +133,11 @@ unsigned long fxtc_nofxt1;   /* compressed requests neither mode compresses, sto
 int fxtc_known = 1;          /* 0: RETROGL_TEXCOMPRESS held none of its words */
 unsigned long fxtc_stored;   /* glTexImage levels stored compressed (FXT1) */
 unsigned long fxtc_kept;     /* ... a compressed request stored uncompressed ("off") */
+unsigned long fxtc_forced;   /* [0.1.92] "force": plain RGB/RGBA levels stored as FXT1 */
+unsigned long fxtc_fkept[FXTC_WHY_N]; /* ... left uncompressed, by FXTC_WHY_* */
+unsigned long fxtc_unforced; /* ... forced levels re-stored uncompressed */
+unsigned long fxtc_unforced_tex;  /* ... the textures those belonged to */
+unsigned long fxtc_unforce_fail;  /* ... forced levels that could not go back (no memory) */
 
 /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h holds the decision and the
  * reasoning). Read ONCE like the switches above, but at its first use rather

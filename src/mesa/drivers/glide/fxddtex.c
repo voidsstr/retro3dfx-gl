@@ -472,6 +472,7 @@ extern int rgl_armed;
 extern void rgl_sync_x(const char *fmt, ...);
 extern void rgl_maybe_arm_x(const char *why);
 extern int rgl_sync_level_x(void);
+extern void rgl_log_x(const char *fmt, ...);   /* [retro3dfx 0.1.92] (fxwgl.c) */
 
 static unsigned long rgl_texdels;
 
@@ -1343,6 +1344,311 @@ adjust2DRatio (GLcontext *ctx,
 }
 
 
+/* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force (fxtexcomp.h holds the decision
+ * and the reasoning). Nothing in this block runs in any other mode:
+ * fxDDTexImage2D gathers a level's force inputs only when fxtc_mode_cur ==
+ * FXTC_FORCE on a Voodoo4/5 (and passes NULL to fxtc_teximage otherwise), the
+ * level and texture flags read here are only ever set in that mode, and the
+ * dispatch wrappers at the end are installed (fxtcForceInstall, from
+ * fxMesaCreateContext) only then. */
+
+/* > 0 while a glCopyTexImage2D runs (fxtc_CopyTexImage2D): fxDDTexImage2D's
+ * texels then come from the framebuffer */
+static int fxtc_copying;
+
+/* a level force stored as FXT1 that still holds it (a glCompressedTexImage2D
+ * since clears fxtcForced: data that arrives compressed is the application's) */
+static GLboolean
+fxtc_level_forced(const struct gl_texture_image *img)
+{
+   const tfxMipMapLevel *mml = FX_MIPMAP_DATA(img);
+
+   return mml && mml->fxtcForced && img->IsCompressed && img->Data &&
+          (img->TexFormat == &_mesa_texformat_rgb_fxt1 ||
+           img->TexFormat == &_mesa_texformat_rgba_fxt1);
+}
+
+/* Re-store a forced level uncompressed: the level 0.1.91 would have made from
+ * the same glTexImage2D - its internal format, fxDDChooseTextureFormat's
+ * choice for its internal format and source format/type, the Glide format
+ * and fetch functions that go with it - filled with the level's FXT1 texels
+ * decoded, i.e. the picture the card showed. The level keeps its stored size
+ * (mml->width x height, the 8:1 aspect fix-up included), as a plain level is
+ * stored. GL_FALSE (the level untouched, still FXT1) when the memory is not
+ * there. */
+static GLboolean
+fxtc_unforce_level(GLcontext *ctx, struct gl_texture_image *img)
+{
+   tfxMipMapLevel *mml = FX_MIPMAP_DATA(img);
+   const GLint w = mml->width, h = mml->height;
+   const GLint bw = (GLint) fxtc_fxt1_row_width((unsigned int) w);
+   const GLboolean rgb = (img->TexFormat == &_mesa_texformat_rgb_fxt1);
+   const struct gl_texture_format *plain;
+   GLubyte *rgba;
+   GLvoid *data;
+   GLint x, y, texelBytes;
+   GLuint xfer;
+
+   plain = (*ctx->Driver.ChooseTextureFormat)(ctx, mml->fxtcAsked,
+                                              mml->fxtcSrcFormat, mml->fxtcSrcType);
+   if (!plain || !plain->StoreImage || plain->TexelBytes <= 0)
+      return GL_FALSE;
+   texelBytes = plain->TexelBytes;
+   rgba = (GLubyte *) MALLOC(w * h * 4);
+   data = MESA_PBUFFER_ALLOC(w * h * texelBytes);
+   if (!rgba || !data) {
+      if (rgba)
+         FREE(rgba);
+      if (data)
+         MESA_PBUFFER_FREE(data);
+      return GL_FALSE;
+   }
+   for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+         GLubyte *t = rgba + (y * w + x) * 4;
+         fxt1_decode_1(img->Data, bw, x, y, t);
+         if (rgb)
+            t[ACOMP] = 255;        /* as fetch_rgb_fxt1 reads it */
+      }
+   }
+   /* the texels went through the pixel transfer operations once, when the
+    * glTexImage2D stored them: not again */
+   xfer = ctx->_ImageTransferState;
+   ctx->_ImageTransferState = 0;
+   plain->StoreImage(ctx, 2, img->Format, plain, data,
+                     0, 0, 0, /* dstX/Y/Zoffset */
+                     w * texelBytes, /* dstRowStride */
+                     0, /* dstImageStride */
+                     w, h, 1,
+                     GL_RGBA, GL_UNSIGNED_BYTE, rgba, &ctx->DefaultPacking);
+   ctx->_ImageTransferState = xfer;
+   FREE(rgba);
+   MESA_PBUFFER_FREE(img->Data);
+   img->Data = data;
+   img->IntFormat = mml->fxtcAsked;
+   img->IsCompressed = GL_FALSE;
+   img->CompressedSize = 0;
+   img->TexFormat = plain;
+   img->FetchTexelc = fxFetchFunction(plain->MesaFormat);
+   img->FetchTexelf = plain->FetchTexel2Df;   /* what Mesa sets for a plain level */
+   mml->glideFormat = fxGlideFormat(plain->MesaFormat);
+   mml->fxtcForced = GL_FALSE;
+   return GL_TRUE;
+}
+
+/* every forced level of tObj but `skip` back to uncompressed (the texture
+ * leaves texture memory and is validated and downloaded again at its next
+ * use); mark: the texture is updated in place from now on - none of its
+ * levels is forced again. `why` names the cause in the log, which carries the
+ * first 16 textures turned back and every 256th after (a game force-killed at
+ * its quit never writes the context's totals). */
+static void
+fxtc_unforce_object(GLcontext *ctx, struct gl_texture_object *tObj, GLint skip,
+                    GLboolean mark, const char *why)
+{
+   tfxTexInfo *ti = fxTMGetTexInfo(tObj);
+   GrTextureFormat_t glideFormat = 0;
+   GLint i, n = 0, bad = 0;
+
+   if (!ti)
+      return;
+   if (mark)
+      ti->fxtcInplace = GL_TRUE;
+   for (i = 0; i < MAX_TEXTURE_LEVELS; i++) {
+      struct gl_texture_image *img = tObj->Image[0][i];
+      if (i == skip || !img || !fxtc_level_forced(img))
+         continue;
+      if (fxtc_unforce_level(ctx, img)) {
+         glideFormat = FX_MIPMAP_DATA(img)->glideFormat;
+         n++;
+      }
+      else
+         bad++;
+   }
+   if (bad) {
+      fxtc_unforce_fail += bad;
+      if (fxtc_unforce_fail <= 4)
+         rgl_log_x("texcompress: force: texture %u %s - %d forced level(s) could not get the "
+                   "memory to go back and stay FXT1", (unsigned) tObj->Name, why, bad);
+   }
+   if (n) {
+      fxtc_unforced += n;
+      fxtc_unforced_tex++;
+      ti->info.format = glideFormat;
+      tObj->Complete = GL_FALSE;      /* its texel formats changed: Mesa re-tests */
+      fxTexInvalidate(ctx, tObj);
+      ctx->NewState |= _NEW_TEXTURE;
+      if (fxtc_unforced_tex <= 16 || (fxtc_unforced_tex & 255) == 0)
+         rgl_log_x("texcompress: force: texture %u %s - %d forced level(s) back to "
+                   "uncompressed (texture #%lu turned back, %lu level(s) forced so far)",
+                   (unsigned) tObj->Name, why, n, fxtc_unforced_tex, fxtc_forced);
+   }
+}
+
+/* fxDDTexImage2D's inputs to fxtc_teximage in force mode, for level `level`
+ * of texObj asked as internalFormat from format/type. wasForced / oldW /
+ * oldH: what the level held before (read before fxTexGetInfo). *plainOut:
+ * fxDDChooseTextureFormat's answer for the request - the plain level 0.1.91
+ * makes - for a plain RGB/RGBA request, else NULL. Returns lv. */
+static const fxtc_lvl *
+fxtc_force_inputs(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
+                  GLint internalFormat, GLenum format, GLenum type,
+                  const tfxMipMapLevel *mml, GLboolean wasForced,
+                  GLsizei oldW, GLsizei oldH, fxtc_lvl *lv,
+                  const struct gl_texture_format **plainOut)
+{
+   const tfxTexInfo *ti = fxTMGetTexInfo(texObj);
+   const unsigned int base = fxtc_plain_base((unsigned int) internalFormat);
+   const struct gl_texture_format *plain = NULL;
+   fxtc_peer peer[MAX_TEXTURE_LEVELS];
+   unsigned int fxt1 = 0;
+   GLint i;
+
+   if (base) {
+      plain = (*ctx->Driver.ChooseTextureFormat)(ctx, internalFormat, format, type);
+      fxt1 = (base == FXTC_GL_RGB) ? FXTC_GL_COMPRESSED_RGB_FXT1_3DFX
+                                   : FXTC_GL_COMPRESSED_RGBA_FXT1_3DFX;
+   }
+   for (i = 0; i < MAX_TEXTURE_LEVELS; i++) {
+      const struct gl_texture_image *img = texObj->Image[0][i];
+      const tfxMipMapLevel *m = img ? FX_MIPMAP_DATA(img) : NULL;
+      peer[i].holds = (img && m && img->Data) ? 1 : 0;
+      peer[i].forced = (peer[i].holds && fxtc_level_forced(img)) ? 1 : 0;
+      peer[i].plain = m ? (unsigned int) m->fxtcPlain : 0;
+      peer[i].fxt1 = img ? (unsigned int) img->IntFormat : 0;
+   }
+   lv->w = (unsigned int) mml->width;
+   lv->h = (unsigned int) mml->height;
+   lv->inplace = (ti && ti->fxtcInplace) ? 1 : 0;
+   lv->copy = fxtc_copying > 0;
+   lv->respec = (wasForced && oldW == mml->width && oldH == mml->height) ? 1 : 0;
+   lv->peers = fxtc_peers(peer, MAX_TEXTURE_LEVELS, level,
+                          plain ? (unsigned int) plain->MesaFormat : 0, fxt1);
+   *plainOut = plain;
+   return lv;
+}
+
+/* act on the decision before the level is stored: the texture's other forced
+ * levels back to uncompressed (tc->unforce) and/or the texture marked updated
+ * in place (tc->mark); the level's own force record; the kept count */
+static void
+fxtc_force_apply(GLcontext *ctx, struct gl_texture_object *texObj, GLint level,
+                 tfxMipMapLevel *mml, const fxtc_store *tc,
+                 GLint internalFormat, GLenum format, GLenum type,
+                 const struct gl_texture_format *plain)
+{
+   if (tc->unforce || tc->mark)
+      fxtc_unforce_object(ctx, texObj, level, tc->mark ? GL_TRUE : GL_FALSE,
+                          !tc->mark ? "given a level stored another way"
+                          : fxtc_copying ? "drawn from the framebuffer (glCopyTexImage2D)"
+                          : "re-uploaded at the same size");
+   mml->fxtcForced = tc->forced ? GL_TRUE : GL_FALSE;
+   if (tc->forced) {
+      mml->fxtcAsked = internalFormat;
+      mml->fxtcSrcFormat = format;
+      mml->fxtcSrcType = type;
+      mml->fxtcPlain = plain ? (GLuint) plain->MesaFormat : 0;
+      if (!fxtc_forced)
+         rgl_log_x("texcompress: force: the first plain level stored as FXT1 - texture %u "
+                   "level %d, %dx%d, asked 0x%x, stored 0x%x", (unsigned) texObj->Name, level,
+                   (int) mml->width, (int) mml->height, (unsigned) internalFormat, tc->format);
+   }
+   if (tc->fkept && tc->why > 0 && tc->why < FXTC_WHY_N)
+      fxtc_fkept[tc->why]++;
+}
+
+/* The in-place updates Mesa would check against a COMPRESSED level - offsets
+ * multiples of 4, sizes multiples of 4 or the whole level, else the call is
+ * refused (teximage.c subtexture_error_check / copytexsubimage_error_check) -
+ * and then store with the FXT1 encoder at the sub-image's own origin. So the
+ * wrappers act BEFORE Mesa sees the call: when the call writes a forced level
+ * of the bound 2D texture, every forced level of that texture goes back to
+ * uncompressed first (flushing what was drawn with it), and the call then
+ * meets a plain level, exactly as with every other mode. A call Mesa refuses
+ * outright (inside glBegin/glEnd, a level out of range, nothing to write) is
+ * passed on untouched. */
+static void (GLAPIENTRYP fxtc_next_TexSubImage2D)(GLenum target, GLint level,
+   GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format,
+   GLenum type, const GLvoid *pixels);
+static void (GLAPIENTRYP fxtc_next_CopyTexSubImage2D)(GLenum target, GLint level,
+   GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height);
+static void (GLAPIENTRYP fxtc_next_CopyTexImage2D)(GLenum target, GLint level,
+   GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height,
+   GLint border);
+
+static void
+fxtc_before_subimage(GLenum target, GLint level, GLsizei width, GLsizei height)
+{
+   GET_CURRENT_CONTEXT(ctx);
+   struct gl_texture_object *tObj;
+   struct gl_texture_image *img;
+
+   if (!ctx || target != GL_TEXTURE_2D || level < 0 || level >= MAX_TEXTURE_LEVELS ||
+       width <= 0 || height <= 0 ||
+       ctx->Driver.CurrentExecPrimitive != PRIM_OUTSIDE_BEGIN_END)
+      return;
+   tObj = ctx->Texture.Unit[ctx->Texture.CurrentUnit].Current2D;
+   img = tObj ? tObj->Image[0][level] : NULL;
+   if (!img || !fxtc_level_forced(img))
+      return;
+   FLUSH_VERTICES(ctx, _NEW_TEXTURE);
+   fxtc_unforce_object(ctx, tObj, -1, GL_TRUE, "updated in place (glTexSubImage2D/glCopyTexSubImage2D)");
+}
+
+static void GLAPIENTRY
+fxtc_TexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
+                   GLsizei width, GLsizei height, GLenum format, GLenum type,
+                   const GLvoid *pixels)
+{
+   fxtc_before_subimage(target, level, width, height);
+   fxtc_next_TexSubImage2D(target, level, xoffset, yoffset, width, height,
+                           format, type, pixels);
+}
+
+static void GLAPIENTRY
+fxtc_CopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
+                       GLint x, GLint y, GLsizei width, GLsizei height)
+{
+   fxtc_before_subimage(target, level, width, height);
+   fxtc_next_CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+}
+
+/* a glCopyTexImage2D reaches fxDDTexImage2D through swrast
+ * (_swrast_copy_teximage2d): say where its texels come from */
+static void GLAPIENTRY
+fxtc_CopyTexImage2D(GLenum target, GLint level, GLenum internalformat,
+                    GLint x, GLint y, GLsizei width, GLsizei height, GLint border)
+{
+   fxtc_copying++;
+   fxtc_next_CopyTexImage2D(target, level, internalformat, x, y, width, height, border);
+   fxtc_copying--;
+}
+
+/* Put the three wrappers in the context's execute table - the one Mesa's
+ * dispatch (glapi: every gl* entry this DLL exports, the ICD table fxicd.c
+ * hands opengl32, wglGetProcAddress) and display-list execution (dlist.c,
+ * ctx->Exec) call. Called once per context, after Mesa built the table
+ * (fxMesaCreateContext), and ONLY in force mode on a Voodoo4/5. */
+void
+fxtcForceInstall(GLcontext *ctx)
+{
+   struct _glapi_table *exec = ctx->Exec;
+
+   if (exec->TexSubImage2D != fxtc_TexSubImage2D) {
+      fxtc_next_TexSubImage2D = exec->TexSubImage2D;
+      exec->TexSubImage2D = fxtc_TexSubImage2D;
+   }
+   if (exec->CopyTexSubImage2D != fxtc_CopyTexSubImage2D) {
+      fxtc_next_CopyTexSubImage2D = exec->CopyTexSubImage2D;
+      exec->CopyTexSubImage2D = fxtc_CopyTexSubImage2D;
+   }
+   if (exec->CopyTexImage2D != fxtc_CopyTexImage2D) {
+      fxtc_next_CopyTexImage2D = exec->CopyTexImage2D;
+      exec->CopyTexImage2D = fxtc_CopyTexImage2D;
+   }
+}
+
+
 void
 fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 	       GLint internalFormat, GLint width, GLint height, GLint border,
@@ -1355,6 +1661,8 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    tfxTexInfo *ti;
    tfxMipMapLevel *mml;
    GLint texelBytes, dstRowStride;
+   GLboolean fxtcWas = GL_FALSE;           /* [retro3dfx 0.1.92] force only */
+   GLsizei fxtcOldW = 0, fxtcOldH = 0;
 
    if ((TDFX_DEBUG & VERBOSE_TEXTURE) || getenv("FX_TRACE_TEX")) {
        fprintf(stderr, "fxDDTexImage2D: id=%d int 0x%x  format 0x%x  type 0x%x  %dx%d border=%d\n",
@@ -1393,6 +1701,13 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: no texels until stored below */
    if (fxst_eager > 0)
       mml->fxstTexels = GL_FALSE;
+   /* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force: what this level held - Mesa
+    * has freed its texels already - for the re-specification rule */
+   if (fxtc_mode_cur == FXTC_FORCE) {
+      fxtcWas = mml->fxtcForced;
+      fxtcOldW = mml->width;
+      fxtcOldH = mml->height;
+   }
 
    fxTexGetInfo(width, height, NULL, NULL, NULL, NULL,
 		&mml->wScale, &mml->hScale);
@@ -1422,11 +1737,29 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
     * texels whatever it chose (Serious Sam's "Compressed" texture quality).
     * A 2D texture only: FXT1 is a 2D format. The GL_SGIS_generate_mipmap
     * recursion below re-enters with the decided format, never a compressed one
-    * (that extension is advertised only below a Voodoo4). */
+    * (that extension is advertised only below a Voodoo4).
+    *
+    * [retro3dfx 0.1.92] "force" (fxtc_mode_cur == FXTC_FORCE) on a Voodoo4/5
+    * hands the decision the level as force sees it (fxtc_force_inputs) and
+    * acts on its answer before the level is stored (fxtc_force_apply): a plain
+    * RGB/RGBA request comes back as FXT1, compressed - stored below exactly as
+    * an S3TC request is - unless the texture is updated in place or mixed,
+    * and the texture's other forced levels go back to uncompressed when this
+    * one is not forced. In every other mode, and below a Voodoo4, the force
+    * input is NULL and the answer is 0.1.91's, field for field. */
    {
       const int tcNapalm = (fxMesa->type >= GR_SSTTYPE_Voodoo4 && target == GL_TEXTURE_2D);
+      const struct gl_texture_format *fxtcPlain = NULL;
+      fxtc_lvl fxtcLv;
+      const fxtc_lvl *fxtcForce = (fxtc_mode_cur == FXTC_FORCE && fxMesa->type >= GR_SSTTYPE_Voodoo4)
+         ? fxtc_force_inputs(ctx, texObj, level, internalFormat, format, type, mml,
+                             fxtcWas, fxtcOldW, fxtcOldH, &fxtcLv, &fxtcPlain)
+         : NULL;
       const fxtc_store tc = fxtc_teximage(fxtc_mode_cur, (unsigned int) internalFormat,
-                                          FX_COMPRESS_S3TC_AS_FXT1_HACK, tcNapalm);
+                                          FX_COMPRESS_S3TC_AS_FXT1_HACK, tcNapalm, fxtcForce);
+      if (fxtcForce)
+         fxtc_force_apply(ctx, texObj, level, mml, &tc, internalFormat, format, type,
+                          fxtcPlain);
       if (tc.format != (unsigned int) internalFormat)
          texImage->IntFormat = internalFormat = (GLint) tc.format;
       texImage->IsCompressed = tc.compressed ? GL_TRUE : GL_FALSE;
@@ -1434,6 +1767,8 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
          texImage->CompressedSize = 0;
       if (tc.kept)
          fxtc_kept++;
+      else if (tc.forced)
+         fxtc_forced++;
       else if (tc.compressed)
          fxtc_stored++;
       else if (tc.nofxt1)
@@ -1737,6 +2072,15 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
    /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: no texels until copied below */
    if (fxst_eager > 0)
       mml->fxstTexels = GL_FALSE;
+   /* [retro3dfx 0.1.92] RETROGL_TEXCOMPRESS=force: data that arrives compressed
+    * is the application's - this level is no longer one force stored, and the
+    * texture's other forced levels go back to uncompressed, so the texture
+    * does not mix the application's storage with force's (fxtexcomp.h: a
+    * texture is forced whole or not at all) */
+   if (fxtc_mode_cur == FXTC_FORCE) {
+      mml->fxtcForced = GL_FALSE;
+      fxtc_unforce_object(ctx, texObj, level, GL_FALSE, "given a glCompressedTexImage2D level");
+   }
 
    fxTexGetInfo(width, height, NULL, NULL, NULL, NULL,
 		&mml->wScale, &mml->hScale);
