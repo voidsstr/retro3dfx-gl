@@ -6,15 +6,22 @@
  * triangle share vertices without changing what is culled?), turned into
  * strips, fans and independent triangles (fxs_build: the same triangles, in
  * the same order, with the same winding) and handed to Glide one run per
- * grDrawVertexArray call.
+ * grDrawVertexArray call. RETROGL_STRIPS=1 is for measurement only: its
+ * pixels can differ from off (fxstrips.h, THE TWO MODES).
  *
- * OFF MEANS OFF. This file is its own translation unit so that nothing that
- * was compiled before moves: fxtris.c changes in fxDDInitTriFuncs only - the
- * last function of fxtris.o - which, at the first context, after installing
- * fx_render_triangles_elts_batched as always, asks fxStripsInit() and puts
- * fxStripsRenderTriangles in its place only when RETROGL_STRIPS is exactly
- * "1" or "2". Unset, the default renderer stays in the table and no code in
- * this file ever runs again: no branch is added to any per-primitive path.
+ * OFF MEANS OFF. fxDDInitTriFuncs (fxtris.c) installs
+ * fx_render_triangles_elts_batched at the first context as always, then asks
+ * fxStripsInit() and puts fxStripsRenderTriangles in its place only when
+ * RETROGL_STRIPS is exactly "1" or "2". Unset, the default renderer stays in
+ * the table and no code in this file ever runs again: no branch is added to
+ * any per-primitive path.
+ * This file is its own translation unit so that no other function's CODE
+ * changes: against 0.1.86, with addresses masked, only fxDDInitTriFuncs
+ * differs. The LAYOUT is not kept: fxDDInitTriFuncs grew, so every object
+ * linked after fxtris.o (fxvb.o's per-vertex emitters among them) sits 0x20
+ * bytes later, and the CRT after this file further still. A baseline for a
+ * RETROGL_STRIPS A/B is therefore this DLL with the variable unset - never
+ * 0.1.86's numbers.
  *
  * Thread safety: as fxtris.c's batched renderer - static scratch buffers,
  * one rendering thread.
@@ -44,6 +51,7 @@ typedef char fxs_glide_abi_check[(FXS_STRIP == GR_TRIANGLE_STRIP &&
 #define FXS_REPORT 500    /* swaps between two C:\retrogl.log lines       */
 
 static int           fxs_mode;                 /* FXS_MODE_*, read once    */
+static int           fxs_logging;              /* RETROGL_STRIPS_LOG != "0" */
 static void        (*fxs_render_primitive)( GLcontext *, GLenum );
 static unsigned char fxs_cls[FXS_CHUNK];
 static unsigned char fxs_lnk[FXS_CHUNK];
@@ -55,12 +63,40 @@ static void         *fxs_ptrs[3 * FXS_CHUNK];
 
 extern unsigned long rgl_swaps;   /* fxwgl.c: wglSwapBuffers calls so far */
 
+/* THE CULL MODE THE RUNS RELY ON. FXS_DROP leaves a triangle out on the
+ * strength of the ICD's copy, fxMesa->cullMode, which fxSetupCull pushes to
+ * Glide only when it changes. Two things can leave Glide culling with another
+ * mode than that copy:
+ *   - a grCullMode that arrives while a fullscreen Glide context is lost is
+ *     dropped: the h5 Glide is built with GLIDE_ALT_TAB, and its
+ *     GR_BEGIN_NOFIFOCHECK returns before cull_mode is stored;
+ *   - fxMesaMakeCurrent's grGlideSetState restores a context's saved state.
+ * Today's path then culls with Glide's mode while FXS_DROP would follow the
+ * copy. So the strips path asserts the copy to Glide itself, before it
+ * classifies: at its first draw of every frame, and whenever the context or
+ * the mode is not the one it last asserted. Glide then culls - in its
+ * software cull and in the setup unit - with the mode the classifier used.
+ * Where Glide had been left with another mode, the strips path therefore
+ * culls with the ICD's (the GL state's) and today's path with the stale one:
+ * it differs from today only where today is wrong, and a change behind the
+ * ICD's back in the middle of a frame is put right at the next frame's first
+ * strips draw. On the h5 grCullMode writes no register (it only rebuilds the
+ * packet-3 headers), so a redundant call puts nothing in the command FIFO;
+ * a steady frame makes one call, at its first strips draw. */
+static fxMesaContext fxs_cull_ctx;             /* NULL: none asserted yet  */
+static GrContext_t   fxs_cull_glide;
+static GrCullMode_t  fxs_cull_mode;
+static unsigned long fxs_cull_frame;
+
 /* what the runs did since the last report - the numbers a RETROGL_STRIPS
- * A/B needs: how much of the command stream the sharing saved */
+ * A/B needs: how much of the command stream the sharing saved. 32-bit, like
+ * unsigned long on the ICD's i686 build; fxs_tenths()/fxs_percent() take the
+ * products in 64 bits. */
 static struct {
-   unsigned long swaps0, tris, dropped, alone, indep;
-   unsigned long strip_tris, fan_tris, strip_runs, fan_runs;
-   unsigned long run_verts, run_packets, calls, exact;
+   unsigned long swaps0;
+   unsigned int tris, dropped, alone, indep;
+   unsigned int strip_tris, fan_tris, strip_runs, fan_runs;
+   unsigned int run_verts, run_packets, calls, exact;
 } fxs_sum;
 
 static void
@@ -79,7 +115,12 @@ fxs_log(const char *fmt, ...)
    fclose(f);
 }
 
-/* per frame, averaged over the swaps since the last line:
+/* a per-frame average to one decimal: "%u.%u" from fxs_tenths() */
+#define FXS_PF(n)  fxs_tenths((n), fr) / 10u, fxs_tenths((n), fr) % 10u
+
+/* per frame, averaged over the whole frames since the last line (the counts
+ * stop at the swap that makes the line due: it is written at the next
+ * frame's first strips draw, before that draw is counted):
  *   tris        triangles that came through glDrawElements(GL_TRIANGLES)
  *   culled      left out here (FXS_DROP): today Glide's software cull drops
  *               them before they reach the FIFO
@@ -95,25 +136,27 @@ fxs_log(const char *fmt, ...)
 static void
 fxs_report( void )
 {
-   const unsigned long fr = rgl_swaps - fxs_sum.swaps0;
-   const unsigned long shared = fxs_sum.strip_tris + fxs_sum.fan_tris;
-   const unsigned long saved = 3 * shared - fxs_sum.run_verts;
-   const unsigned long drawn = fxs_sum.tris - fxs_sum.dropped;
-   const unsigned long most = 3 * drawn;
+   const unsigned int fr = (unsigned int) (rgl_swaps - fxs_sum.swaps0);
+   const unsigned int shared = fxs_sum.strip_tris + fxs_sum.fan_tris;
+   const unsigned int saved = 3u * shared - fxs_sum.run_verts;
+   const unsigned int drawn = fxs_sum.tris - fxs_sum.dropped;
+   const unsigned int most = 3u * drawn;
 
    if (fr) {
-      fxs_log("STRIPS mode=%d over %lu frames, per frame: %lu tris -> "
-              "%lu culled in the ICD, %lu in %lu strips, %lu in %lu fans, "
-              "%lu independent (%lu thin/degenerate); %lu grDrawVertexArray "
-              "calls; FIFO vertices saved %lu of <= %lu (%lu%%), packet "
-              "headers saved %lu; windows as today %lu%%",
-              fxs_mode, fr, fxs_sum.tris / fr, fxs_sum.dropped / fr,
-              fxs_sum.strip_tris / fr, fxs_sum.strip_runs / fr,
-              fxs_sum.fan_tris / fr, fxs_sum.fan_runs / fr,
-              fxs_sum.indep / fr, fxs_sum.alone / fr, fxs_sum.calls / fr,
-              saved / fr, most / fr, most ? (100 * saved) / most : 0,
-              (shared - fxs_sum.run_packets) / fr,
-              drawn ? (100 * fxs_sum.exact) / drawn : 100);
+      fxs_log("STRIPS mode=%d over %u frames, per frame: %u.%u tris -> "
+              "%u.%u culled in the ICD, %u.%u in %u.%u strips, %u.%u in "
+              "%u.%u fans, %u.%u independent (%u.%u thin/degenerate); "
+              "%u.%u grDrawVertexArray calls; FIFO vertices saved %u.%u of "
+              "<= %u.%u (%u%%), packet headers saved %u.%u; windows as "
+              "today %u%%",
+              fxs_mode, fr, FXS_PF(fxs_sum.tris), FXS_PF(fxs_sum.dropped),
+              FXS_PF(fxs_sum.strip_tris), FXS_PF(fxs_sum.strip_runs),
+              FXS_PF(fxs_sum.fan_tris), FXS_PF(fxs_sum.fan_runs),
+              FXS_PF(fxs_sum.indep), FXS_PF(fxs_sum.alone),
+              FXS_PF(fxs_sum.calls), FXS_PF(saved), FXS_PF(most),
+              fxs_percent(saved, most, 0),
+              FXS_PF(shared - fxs_sum.run_packets),
+              fxs_percent(fxs_sum.exact, drawn, 100));
    }
    memset(&fxs_sum, 0, sizeof fxs_sum);
    fxs_sum.swaps0 = rgl_swaps;
@@ -131,15 +174,28 @@ fxStripsRenderTriangles( GLcontext *ctx, GLuint start, GLuint count,
    const GLuint * const elt = TNL_CONTEXT(ctx)->vb.Elts;
    GLuint j = start;
    GLuint end = start + (count - start) / 3 * 3;
+   GrCullMode_t cull;
    (void) flags;
 
-   fxs_render_primitive( ctx, GL_TRIANGLES );   /* fxRenderPrimitive */
+   /* fxRenderPrimitive runs fxSetupCull when the raster primitive changes,
+    * so the mode is read after it */
+   fxs_render_primitive( ctx, GL_TRIANGLES );
+   cull = fxMesa->cullMode;
+   if (rgl_swaps != fxs_cull_frame || fxMesa != fxs_cull_ctx ||
+       fxMesa->glideContext != fxs_cull_glide || cull != fxs_cull_mode) {
+      /* the line is due once FXS_REPORT swaps have passed: written here,
+       * at the next frame's first strips draw, before it is counted */
+      if (fxs_logging && rgl_swaps - fxs_sum.swaps0 >= FXS_REPORT)
+         fxs_report();
+      grCullMode(cull);                  /* see THE CULL MODE, above */
+      fxs_cull_frame = rgl_swaps;
+      fxs_cull_ctx = fxMesa;
+      fxs_cull_glide = fxMesa->glideContext;
+      fxs_cull_mode = cull;
+   }
 
    while (j < end) {
       const GLuint *idx = elt + j;
-      /* the mode Glide culls with: fxSetupCull is the only grCullMode
-       * caller and keeps fxMesa->cullMode equal to it */
-      const int cull = (int) fxMesa->cullMode;
       GLuint ntri = (end - j) / 3, t, r, off = 0;
       fxs_stats st;
 
@@ -150,7 +206,7 @@ fxStripsRenderTriangles( GLcontext *ctx, GLuint start, GLuint count,
          const GrVertex *b = vertptr + idx[3 * t + 1];
          const GrVertex *c = vertptr + idx[3 * t + 2];
          const int k = fxs_classify(a->x, a->y, b->x, b->y, c->x, c->y,
-                                    cull);
+                                    (int) cull);
          fxs_cls[t] = (unsigned char) k;
          fxs_sum.alone += (k == FXS_ALONE);
       }
@@ -177,31 +233,40 @@ fxStripsRenderTriangles( GLcontext *ctx, GLuint start, GLuint count,
       fxs_sum.exact += st.exact;
       j += 3 * ntri;
    }
-   if (rgl_swaps - fxs_sum.swaps0 >= FXS_REPORT)
-      fxs_report();
 }
 
 /* fxDDInitTriFuncs, once, at the first context: read RETROGL_STRIPS and
- * return the mode (0 = off: leave the batched renderer installed).
- * render_primitive is fxtris.c's fxRenderPrimitive, which this file cannot
- * name (it is static there). */
+ * RETROGL_STRIPS_LOG and return the mode (0 = off: leave the batched
+ * renderer installed). render_primitive is fxtris.c's fxRenderPrimitive,
+ * which this file cannot name (it is static there). */
 int
 fxStripsInit( void (*render_primitive)( GLcontext *, GLenum ) )
 {
    static const char *const what[] = {
-      "off", "strips and fans (GL winding)",
+      "off",
+      "strips and fans (GL winding) - MEASUREMENT ONLY, its pixels can "
+      "differ from off",
       "fans whose windows are the triangles as given (bit-identical)"
    };
    const char *e = getenv("RETROGL_STRIPS");
+   const char *lg = getenv("RETROGL_STRIPS_LOG");
 
    fxs_mode = fxs_mode_from_env(e);
+   /* exactly "0": no STRIPS line every FXS_REPORT swaps (a timing run with
+    * no file I/O in it); anything else, unset included: the lines */
+   fxs_logging = !(lg && lg[0] == '0' && lg[1] == '\0');
    fxs_render_primitive = render_primitive;
+   fxs_cull_ctx = NULL;
    memset(&fxs_sum, 0, sizeof fxs_sum);
    fxs_sum.swaps0 = rgl_swaps;
    if (e && *e && !(e[0] == '0' && e[1] == '\0'))
       fxs_log("STRIPS: RETROGL_STRIPS=%.16s -> %s%s", e, what[fxs_mode],
-              fxs_mode == FXS_MODE_OFF ? " (only \"1\" or \"2\" switch it on)"
-                                       : "");
+              fxs_mode == FXS_MODE_OFF
+                 ? " (only \"1\" or \"2\" switch it on)"
+                 : fxs_logging
+                    ? "; a STRIPS line every 500 swaps (RETROGL_STRIPS_LOG=0: "
+                      "none)"
+                    : "; RETROGL_STRIPS_LOG=0: no STRIPS lines");
    return fxs_mode;
 }
 

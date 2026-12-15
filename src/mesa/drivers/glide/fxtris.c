@@ -1584,7 +1584,8 @@ void fxCheckIsInHardware( GLcontext *ctx )
 }
 
 /* [retro3dfx 0.1.87] RETROGL_STRIPS (fxstrips.c, its own translation unit so
- * that no function compiled before it moves) */
+ * that no other function's code changes; the objects linked after fxtris.o
+ * still move by what fxDDInitTriFuncs grew) */
 extern int fxStripsInit( void (*render_primitive)( GLcontext *, GLenum ) );
 extern void fxStripsRenderTriangles( GLcontext *ctx, GLuint start,
                                      GLuint count, GLuint flags );
