@@ -255,6 +255,12 @@ typedef struct
    GLsizei width, height;	/* image size */
    GLint wScale, hScale;	/* image scale factor */
    GrTextureFormat_t glideFormat;	/* Glide image format */
+   GLboolean fxstTexels;	/* [retro3dfx 0.1.88] RETROGL_EAGER_TEX only - never
+				 * read or written when it is off: the level's storage
+				 * holds texels (a glTexImage / glCompressedTexImage
+				 * carried data, or a glTexSubImage covered the whole
+				 * level), so an eager download would not send garbage
+				 * (fxstatetex.h fxst_eager_levels) */
 }
 tfxMipMapLevel;
 
@@ -569,8 +575,11 @@ extern int fxst_on;
 extern int fxst_eager;
 extern unsigned long fxst_eager_reason[FXST_EAGER_NREASON];
 extern unsigned long fxst_eager_bytes;
-extern void fxTMEagerLoad(GLcontext *ctx, struct gl_texture_object *tObj,
-                          GLboolean havePixels);
+extern fxst_pending fxst_pend;
+/* specification hook / bind-or-swap / lazy-download-or-delete (fxsetup.c) */
+extern void fxTMEagerNote(GLcontext *ctx, struct gl_texture_object *tObj);
+extern void fxTMEagerFlush(GLcontext *ctx, struct gl_texture_object *keep);
+extern void fxTMEagerForget(struct gl_texture_object *tObj);
 
 /* [retro3dfx] windowed-Glide rendering (fxwindow.c) */
 #if defined(__WIN32__)

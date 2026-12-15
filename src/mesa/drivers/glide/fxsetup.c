@@ -477,18 +477,21 @@ fxTexValidate(GLcontext * ctx, struct gl_texture_object *tObj)
    ti->info.data = NULL;
 }
 
-/* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: download a texture when it is
- * specified (glTexImage1D/2D, glCopyTexImage1D/2D through swrast's
- * Driver.TexImage2D, glCompressedTexImage2D, and the glTexParameter changes
- * that complete or re-shape it: MIN_FILTER, BASE_LEVEL, MAX_LEVEL) instead of
- * at the first fxSetupTexture that binds it - which inside a timedemo is a
- * frame. The decision is fxst_eager_where() (fxstatetex.h); this gathers its
- * inputs and makes the same fxTMMoveInTM the first bind would make, with the
- * placement fxSetupSingleTMU_NoLock would choose, and only when a free range
- * fits - an eager download never evicts. lastTimeUsed and texBindNumber are
- * not touched, so the eviction order is the one binding made. Re-specification
+/* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: download a texture once its
+ * specification is done instead of at the first fxSetupTexture that binds it -
+ * which inside a timedemo is a frame. fxstatetex.h holds the decisions: WHEN
+ * (the specification hooks in fxddtex.c only NOTE a texture, fxTMEagerNote;
+ * it is decided about once the application moves on - another texture noted,
+ * another bound, SwapBuffers: fxTMEagerFlush), WHETHER and WHERE
+ * (fxst_eager_where). fxTMEagerLoad gathers the inputs and makes the same
+ * fxTMMoveInTM the first bind would make, with the placement
+ * fxSetupSingleTMU_NoLock would choose, and only into a free range that fits -
+ * an eager download never evicts. lastTimeUsed and texBindNumber are not
+ * touched, so the eviction order is the one binding made. Re-specification
  * still goes through fxTexInvalidate first (moved out, validated = FALSE),
- * exactly as before; this only runs after it. Off, nothing calls this. */
+ * exactly as before; the hooks only run after it. Off, nothing calls any of
+ * this: every hook is `if (fxst_eager > 0)` at its call site. */
+fxst_pending fxst_pend;
 
 /* Mesa's own completeness rule, evaluated now without leaving a trace: it
  * writes Complete/_IsPowerOfTwo/_MaxLevel/_MaxLambda, which Mesa recomputes at
@@ -511,39 +514,34 @@ fx_eager_complete(GLcontext * ctx, struct gl_texture_object *t)
    return c;
 }
 
-/* The levels fxTexValidate + fxTMMoveInTM_NoLock read - minLevel = BaseLevel,
- * maxLevel = MIN2(MaxLevel, Image[0][0]->MaxLog2), all of them when the min
- * filter mipmaps, else the base alone - must each carry driver data and texels;
- * *rescale reports whether FX_RESCALE_BIG_TEXURES_HACK would fire. */
-static GLboolean
-fx_eager_levels(fxMesaContext fxMesa, struct gl_texture_object *t, int *rescale)
+/* every mipmap level as fxst_eager_levels() (fxstatetex.h) wants it; that
+ * picks the levels fxTexValidate + fxTMMoveInTM_NoLock read and fills
+ * levels_ok / have_pixels / needs_rescale */
+static void
+fx_eager_levels(fxMesaContext fxMesa, struct gl_texture_object *t, fxst_eager_in *in)
 {
-   const GLboolean mip = (t->MinFilter != GL_NEAREST) && (t->MinFilter != GL_LINEAR);
-   GLint minl = t->BaseLevel, maxl, last, l;
+   fxst_level lv[MAX_TEXTURE_LEVELS];
+   int l;
 
-   *rescale = 0;
-   if (minl < 0 || minl >= MAX_TEXTURE_LEVELS || !t->Image[0][0])
-      return GL_FALSE;
-   maxl = MIN2(t->MaxLevel, t->Image[0][0]->MaxLog2);
-   last = mip ? maxl : minl;
-   if (last < minl || last >= MAX_TEXTURE_LEVELS)
-      return GL_FALSE;
-   for (l = minl; l <= last; l++) {
+   memset(lv, 0, sizeof(lv));
+   for (l = 0; l < MAX_TEXTURE_LEVELS; l++) {
       const struct gl_texture_image *im = t->Image[0][l];
-      if (!im || !im->DriverData || !im->Data)
-         return GL_FALSE;
+      if (!im)
+         continue;
+      lv[l].present = 1;
+      lv[l].data = (im->Data != NULL);
+      lv[l].max_log2 = (int) im->MaxLog2;
+      if (im->DriverData) {
+         const tfxMipMapLevel *mml = FX_MIPMAP_DATA(im);
+         lv[l].driver_data = 1;
+         lv[l].texels = mml->fxstTexels;
+         lv[l].width = mml->width;
+         lv[l].height = mml->height;
+      }
    }
-#if FX_RESCALE_BIG_TEXURES_HACK
-   if (!mip) {
-      const tfxMipMapLevel *mml = FX_MIPMAP_DATA(t->Image[0][minl]);
-      const GLint maxSize = 1 << fxMesa->textureMaxLod;
-      if (mml->width > maxSize || mml->height > maxSize)
-         *rescale = 1;
-   }
-   else if (maxl - minl > fxMesa->textureMaxLod)
-      *rescale = 1;
-#endif
-   return GL_TRUE;
+   fxst_eager_levels(in, lv, MAX_TEXTURE_LEVELS, t->BaseLevel, t->MaxLevel,
+                     (t->MinFilter != GL_NEAREST) && (t->MinFilter != GL_LINEAR),
+                     fxMesa->textureMaxLod, FX_RESCALE_BIG_TEXURES_HACK);
 }
 
 /* the largest free range a texture could take from this TMU's pool without an
@@ -562,13 +560,14 @@ fx_eager_room(fxMesaContext fxMesa, int tmu)
    return best;
 }
 
-void
-fxTMEagerLoad(GLcontext * ctx, struct gl_texture_object *tObj, GLboolean havePixels)
+/* the decision about one texture the application has finished specifying */
+static void
+fxTMEagerLoad(GLcontext * ctx, struct gl_texture_object *tObj)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    tfxTexInfo *ti = (tObj && tObj->DriverData) ? fxTMGetTexInfo(tObj) : NULL;
    fxst_eager_in in;
-   int where, rescale = 0;
+   int where;
 
    if (fxst_eager <= 0 || !fxMesa || !fxMesa->glideContext || !ti)
       return;
@@ -577,17 +576,15 @@ fxTMEagerLoad(GLcontext * ctx, struct gl_texture_object *tObj, GLboolean havePix
    in.on = 1;
    in.target_ok = (tObj->Target == GL_TEXTURE_1D || tObj->Target == GL_TEXTURE_2D);
    in.resident = ti->isInTM;
-   in.have_pixels = havePixels;
    in.genmip = tObj->GenerateMipmap;
    in.lodblend = ti->LODblend;
    in.two_tmus = fxMesa->haveTwoTMUs;
    in.uma = fxMesa->HaveTexUma;
    /* the expensive inputs only once the cheap ones pass */
-   if (in.target_ok && !in.resident && in.have_pixels && !in.genmip) {
+   if (in.target_ok && !in.resident && !in.genmip) {
       in.complete = fx_eager_complete(ctx, tObj);
       if (in.complete)
-         in.levels_ok = fx_eager_levels(fxMesa, tObj, &rescale);
-      in.needs_rescale = rescale;
+         fx_eager_levels(fxMesa, tObj, &in);
    }
    where = fxst_eager_gate(&in);
    if (where == 0) {
@@ -611,6 +608,43 @@ fxTMEagerLoad(GLcontext * ctx, struct gl_texture_object *tObj, GLboolean havePix
       fxst_eager_reason[0]++;
       fxst_eager_bytes += in.size;
    }
+}
+
+/* a specification hook (fxddtex.c) ran for tObj: it is pending now; a
+ * different texture that was pending is decided about first */
+void
+fxTMEagerNote(GLcontext * ctx, struct gl_texture_object *tObj)
+{
+   struct gl_texture_object *prev;
+
+   if (fxst_eager <= 0 || !tObj || !tObj->DriverData)
+      return;
+   prev = (struct gl_texture_object *) fxst_pend_note(&fxst_pend, tObj);
+   if (prev)
+      fxTMEagerLoad(ctx, prev);
+}
+
+/* glBindTexture(keep) (fxDDTexBind) or SwapBuffers (keep = NULL, fxapi.c):
+ * decide about the pending texture unless it is the one being bound */
+void
+fxTMEagerFlush(GLcontext * ctx, struct gl_texture_object *keep)
+{
+   struct gl_texture_object *prev;
+
+   if (fxst_eager <= 0)
+      return;
+   prev = (struct gl_texture_object *) fxst_pend_flush(&fxst_pend, keep);
+   if (prev)
+      fxTMEagerLoad(ctx, prev);
+}
+
+/* tObj is being downloaded by the lazy path (fxTMMoveInTM_NoLock) or deleted
+ * (fxDDTexDel): forget it if it is pending */
+void
+fxTMEagerForget(struct gl_texture_object *tObj)
+{
+   if (fxst_eager > 0)
+      fxst_pend_forget(&fxst_pend, tObj);
 }
 
 #if FX_DEBUG

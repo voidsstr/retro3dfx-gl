@@ -244,6 +244,12 @@ fxDDTexBind(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj)
       fprintf(stderr, "fxDDTexBind(%d, %x)\n", tObj->Name, (GLuint)tObj->DriverData);
    }
 
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: binding another texture (any
+    * target) means the application is done specifying the pending one -
+    * decide about its download now (fxsetup.c fxTMEagerFlush) */
+   if (fxst_eager > 0)
+      fxTMEagerFlush(ctx, tObj);
+
    if ((target != GL_TEXTURE_1D) && (target != GL_TEXTURE_2D))
       return;
 
@@ -375,9 +381,10 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
       fxTexInvalidate(ctx, tObj);
       /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: a min filter can complete a
        * texture (a base-only image becomes complete under GL_LINEAR) and the
-       * invalidation above moved it out; download it again now (fxsetup.c) */
+       * invalidation above moved it out; note it - its download is decided
+       * once the application moves on (fxsetup.c fxTMEagerNote) */
       if (fxst_eager > 0)
-         fxTMEagerLoad(ctx, tObj, GL_TRUE);
+         fxTMEagerNote(ctx, tObj);
       break;
 
    case GL_TEXTURE_MAG_FILTER:
@@ -445,12 +452,12 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
    case GL_TEXTURE_BASE_LEVEL:
       fxTexInvalidate(ctx, tObj);
       if (fxst_eager > 0)          /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX */
-         fxTMEagerLoad(ctx, tObj, GL_TRUE);
+         fxTMEagerNote(ctx, tObj);
       break;
    case GL_TEXTURE_MAX_LEVEL:
       fxTexInvalidate(ctx, tObj);
       if (fxst_eager > 0)          /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX */
-         fxTMEagerLoad(ctx, tObj, GL_TRUE);
+         fxTMEagerNote(ctx, tObj);
       break;
 
    default:
@@ -477,6 +484,11 @@ fxDDTexDel(GLcontext * ctx, struct gl_texture_object *tObj)
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       fprintf(stderr, "fxDDTexDel(%d, %p)\n", tObj->Name, (void *) ti);
    }
+
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: a deleted texture is never left
+    * pending (fxsetup.c fxTMEagerForget) */
+   if (fxst_eager > 0)
+      fxTMEagerForget(tObj);
 
    if (!ti)
       return;
@@ -1378,6 +1390,9 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
       }
    }
    mml = FX_MIPMAP_DATA(texImage);
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: no texels until stored below */
+   if (fxst_eager > 0)
+      mml->fxstTexels = GL_FALSE;
 
    fxTexGetInfo(width, height, NULL, NULL, NULL, NULL,
 		&mml->wScale, &mml->hScale);
@@ -1476,6 +1491,9 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
                                          width, height, 1,
                                          format, type, pixels, packing);
       }
+      /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: this level now holds texels */
+      if (fxst_eager > 0)
+         mml->fxstTexels = GL_TRUE;
    
       /* GL_SGIS_generate_mipmap */
       if (level == texObj->BaseLevel && texObj->GenerateMipmap) {
@@ -1523,12 +1541,13 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 
    fxTexInvalidate(ctx, texObj);
 
-   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: download now, once the texture
-    * is complete, instead of at its first bind (fxTMEagerLoad, fxsetup.c).
-    * pixels == NULL is the generate-mipmap recursion above (it fills each new
-    * level after the inner call returns) or an allocate-only call: stay lazy. */
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: note the texture; its download
+    * is decided once the application moves on to another texture or swaps
+    * (fxsetup.c fxTMEagerNote), so a chain specified level by level goes down
+    * once. A level without texels (allocate-only, or the generate-mipmap
+    * recursion above) keeps it lazy (fxstTexels). */
    if (fxst_eager > 0)
-      fxTMEagerLoad(ctx, texObj, pixels != NULL);
+      fxTMEagerNote(ctx, texObj);
 }
 
 
@@ -1596,6 +1615,12 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
                                       width, height, 1,
                                       format, type, pixels, packing);
    }
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: a sub-image covering the whole
+    * level (offsets already biased by the border, Width includes it) gives an
+    * allocate-only level its texels */
+   if (fxst_eager > 0 && pixels != NULL && xoffset == 0 && yoffset == 0 &&
+       width == (GLsizei) texImage->Width && height == (GLsizei) texImage->Height)
+      mml->fxstTexels = GL_TRUE;
 
    /* GL_SGIS_generate_mipmap */
    if (level == texObj->BaseLevel && texObj->GenerateMipmap) {
@@ -1703,6 +1728,9 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
       }
    }
    mml = FX_MIPMAP_DATA(texImage);
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: no texels until copied below */
+   if (fxst_eager > 0)
+      mml->fxstTexels = GL_FALSE;
 
    fxTexGetInfo(width, height, NULL, NULL, NULL, NULL,
 		&mml->wScale, &mml->hScale);
@@ -1765,6 +1793,9 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
    } else {
       MEMCPY(texImage->Data, data, texImage->CompressedSize);
    }
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: this level now holds texels */
+   if (fxst_eager > 0 && data != NULL)
+      mml->fxstTexels = GL_TRUE;
 
    ti->info.format = mml->glideFormat;
    texImage->FetchTexelc = fxFetchFunction(texImage->TexFormat->MesaFormat);
@@ -1778,7 +1809,7 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
 
    /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1 (see fxDDTexImage2D) */
    if (fxst_eager > 0)
-      fxTMEagerLoad(ctx, texObj, data != NULL);
+      fxTMEagerNote(ctx, texObj);
 }
 
 
@@ -1817,6 +1848,13 @@ fxDDCompressedTexSubImage2D( GLcontext *ctx, GLenum target,
                               (GLubyte*) texImage->Data);
 
    rows = height / 4; /* hardcoded 4, but works for FXT1/DXTC */
+
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: a sub-image covering the whole
+    * level gives an allocate-only level its texels (tested before the loop
+    * below advances `data`) */
+   if (fxst_eager > 0 && data != NULL && xoffset == 0 && yoffset == 0 &&
+       width == (GLsizei) texImage->Width && height == (GLint) texImage->Height)
+      mml->fxstTexels = GL_TRUE;
 
    for (i = 0; i < rows; i++) {
       MEMCPY(dest, data, srcRowStride);

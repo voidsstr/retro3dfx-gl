@@ -401,6 +401,12 @@ fxTMMoveInTM_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj,
       fprintf(stderr, "fxTMMoveInTM_NoLock(%d)\n", tObj->Name);
    }
 
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: a texture this call downloads (the
+    * first bind got to it before any flush) is no longer waiting for an eager
+    * download (fxsetup.c fxTMEagerForget) */
+   if (fxst_eager > 0)
+      fxTMEagerForget(tObj);
+
    fxMesa->stats.reqTexUpload++;
 
    if (!ti->validated) {

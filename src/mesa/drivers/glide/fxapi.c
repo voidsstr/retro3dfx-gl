@@ -1184,6 +1184,10 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
     * of its own quit on the all-ours V5 6000 stack (the runner force-kills it
     * 10 s later), and a force-kill is what leaves the display driver's stale
     * per-PID slot behind; a log line per step names the step that stops. */
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX: the textures are about to go;
+    * a pending one is dropped, never downloaded during the teardown */
+   if (fxst_eager > 0)
+      fxst_pend_drop(&fxst_pend);
    /* [retro3dfx 0.1.88] totals of the opt-in switches, when one is on */
    if (fxst_on > 0 || fxst_eager > 0) {
       rgl_log("statetex totals: issued/skipped cc %lu/%lu ac %lu/%lu tpair %lu/%lu "
@@ -1193,6 +1197,9 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxst.issued[FXST_F_TPAIR], fxst.skipped[FXST_F_TPAIR],
               fxst.issued[FXST_F_CCV], fxst.skipped[FXST_F_CCV],
               fxst.issued[FXST_F_HINT], fxst.skipped[FXST_F_HINT]);
+      rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
+              "forgotten %lu (a bind downloaded it first, or deleted)",
+              fxst_pend.noted, fxst_pend.repeats, fxst_pend.flushed, fxst_pend.forgotten);
       rgl_log("statetex totals: eager loaded %lu (%lu KB); stayed lazy: target %lu "
               "resident %lu no-pixels %lu genmip %lu incomplete %lu levels %lu "
               "split %lu rescale %lu no-room %lu",
@@ -1320,15 +1327,17 @@ fxMesaSwapBuffers(void)
          /* [retro3dfx 0.1.88] with RETROGL_EXT_SHADOW and/or RETROGL_EAGER_TEX
           * on (never otherwise, so FX_PROFILE output is unchanged when both are
           * off): per 100 frames, the combine/hint calls that reached Glide vs
-          * the ones the shadow skipped, the eager downloads, and every texture
-          * upload in the frames (fxTMMoveInTM + sub-image reloads: the
-          * downloads a timedemo pays for mid-frame). */
+          * the ones the shadow skipped, the eager whole-texture downloads, and
+          * every other texture upload: whole textures a bind moved in
+          * (fxTMMoveInTM) plus sub-image reloads - the uploads a timedemo pays
+          * for mid-frame. The first line also holds everything since the
+          * process started (the level load). */
          if (fxst_on > 0 || fxst_eager > 0) {
             static unsigned long li[FXST_NFAM], lsk[FXST_NFAM];
             static unsigned long lload, lbytes, lup, lmem;
             const unsigned long up = fxMesaCurrentCtx ? fxMesaCurrentCtx->stats.texUpload : 0;
             const unsigned long mem = fxMesaCurrentCtx ? fxMesaCurrentCtx->stats.memTexUpload : 0;
-            unsigned long d[2 * FXST_NFAM];
+            unsigned long d[2 * FXST_NFAM], dld, dby, dup, dmem;
             int k;
             for (k = 0; k < FXST_NFAM; k++) {
                d[2 * k] = fxst.issued[k] - li[k];
@@ -1336,12 +1345,19 @@ fxMesaSwapBuffers(void)
                li[k] = fxst.issued[k];
                lsk[k] = fxst.skipped[k];
             }
+            if (up < lup || mem < lmem)    /* a new context restarted its stats */
+               lup = lmem = 0;
+            dld = fxst_eager_reason[0] - lload;
+            dby = fxst_eager_bytes - lbytes;
+            dup = up - lup;
+            dmem = mem - lmem;
             rgl_log("STATETEX f=%lu issued/skipped per 100 f: cc %lu/%lu ac %lu/%lu "
-                    "tpair %lu/%lu ccv %lu/%lu hint %lu/%lu | eager loads %lu (%lu KB) | "
-                    "texture uploads %lu (whole-texture moves-in %lu KB, eager included)",
+                    "tpair %lu/%lu ccv %lu/%lu hint %lu/%lu | eager downloads %lu (%lu KB) | "
+                    "other uploads %lu (whole textures moved in at a bind: %lu KB; "
+                    "plus sub-image reloads)",
                     frames, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9],
-                    fxst_eager_reason[0] - lload, (fxst_eager_bytes - lbytes) >> 10,
-                    up - lup, (mem - lmem) >> 10);
+                    dld, dby >> 10, (dup > dld) ? dup - dld : 0,
+                    ((dmem > dby) ? dmem - dby : 0) >> 10);
             lload = fxst_eager_reason[0];
             lbytes = fxst_eager_bytes;
             lup = up;
@@ -1399,6 +1415,12 @@ fxMesaSwapBuffers(void)
 
 	 fxMesaCurrentCtx->stats.swapBuffer++;
       }
+
+      /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: a frame is done - nothing
+       * specified before it stays pending into the next one; decide about its
+       * download now, after the swap went out (fxsetup.c fxTMEagerFlush) */
+      if (fxst_eager > 0)
+         fxTMEagerFlush(fxMesaCurrentCtx->glCtx, NULL);
    }
 }
 
