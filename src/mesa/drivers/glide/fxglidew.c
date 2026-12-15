@@ -142,6 +142,10 @@ FX_setupGrVertexLayout(void)
 		  GR_PARAM_DISABLE);
    grVertexLayout(GR_PARAM_Q1, GR_VERTEX_OOW_TMU1_OFFSET << 2,
 		  GR_PARAM_DISABLE);
+   /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW: grReset and these direct layout
+    * calls rewrote Q0/ST1/Q1 behind FX_grHints_NoLock's shadow */
+   if (fxst_on > 0)
+      fxst_layout(&fxst);
    END_BOARD_LOCK();
 }
 
@@ -151,6 +155,13 @@ FX_grHints_NoLock(GrHint_t hintType, FxU32 hintMask)
    switch (hintType) {
    case GR_HINT_STWHINT:
       {
+	 /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW=1: every texture setup calls
+	  * this, and each grVertexLayout INVALIDATEs Glide's vertex layout (the
+	  * next draw re-derives its parameter table). The three calls below are
+	  * a pure function of hintMask, so an unchanged mask is skipped
+	  * (fxstatetex.h fxst_hint). Off: one test, then exactly as before. */
+	 if (fxst_on > 0 && !fxst_hint(&fxst, (unsigned int) hintMask))
+	    break;
 	 if (hintMask & GR_STWHINT_W_DIFF_TMU0)
 	    grVertexLayout(GR_PARAM_Q0, GR_VERTEX_OOW_TMU0_OFFSET << 2,
 			   GR_PARAM_ENABLE);

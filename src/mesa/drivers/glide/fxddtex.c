@@ -373,6 +373,11 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
 	 break;
       }
       fxTexInvalidate(ctx, tObj);
+      /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: a min filter can complete a
+       * texture (a base-only image becomes complete under GL_LINEAR) and the
+       * invalidation above moved it out; download it again now (fxsetup.c) */
+      if (fxst_eager > 0)
+         fxTMEagerLoad(ctx, tObj, GL_TRUE);
       break;
 
    case GL_TEXTURE_MAG_FILTER:
@@ -439,9 +444,13 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
       break;
    case GL_TEXTURE_BASE_LEVEL:
       fxTexInvalidate(ctx, tObj);
+      if (fxst_eager > 0)          /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX */
+         fxTMEagerLoad(ctx, tObj, GL_TRUE);
       break;
    case GL_TEXTURE_MAX_LEVEL:
       fxTexInvalidate(ctx, tObj);
+      if (fxst_eager > 0)          /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX */
+         fxTMEagerLoad(ctx, tObj, GL_TRUE);
       break;
 
    default:
@@ -1513,6 +1522,13 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    texImage->FetchTexelc = fxFetchFunction(texImage->TexFormat->MesaFormat);
 
    fxTexInvalidate(ctx, texObj);
+
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: download now, once the texture
+    * is complete, instead of at its first bind (fxTMEagerLoad, fxsetup.c).
+    * pixels == NULL is the generate-mipmap recursion above (it fills each new
+    * level after the inner call returns) or an allocate-only call: stay lazy. */
+   if (fxst_eager > 0)
+      fxTMEagerLoad(ctx, texObj, pixels != NULL);
 }
 
 
@@ -1759,6 +1775,10 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
    }
 
    fxTexInvalidate(ctx, texObj);
+
+   /* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1 (see fxDDTexImage2D) */
+   if (fxst_eager > 0)
+      fxTMEagerLoad(ctx, texObj, data != NULL);
 }
 
 

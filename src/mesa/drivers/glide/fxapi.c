@@ -869,6 +869,11 @@ fxMesaCreateContext(GLuint win,
     goto errorhandler;
  }
  fxSetupShadowReset();   /* [retro3dfx] fresh Glide context = fresh registers */
+ /* [retro3dfx 0.1.88] say which opt-in switches this process runs with
+  * (read once, inside the first fxSetupShadowReset); nothing when both are off */
+ if (fxst_on > 0 || fxst_eager > 0)
+    rgl_log("statetex: RETROGL_EXT_SHADOW=%d RETROGL_EAGER_TEX=%d (fxstatetex.h)",
+            fxst_on > 0, fxst_eager > 0);
 
  /* [retro3dfx] Quality defaults the stock init never sets (both free on this
   * present-bound card — see retro3dfx/REVIEW-FINDINGS.md):
@@ -1179,6 +1184,25 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
     * of its own quit on the all-ours V5 6000 stack (the runner force-kills it
     * 10 s later), and a force-kill is what leaves the display driver's stale
     * per-PID slot behind; a log line per step names the step that stops. */
+   /* [retro3dfx 0.1.88] totals of the opt-in switches, when one is on */
+   if (fxst_on > 0 || fxst_eager > 0) {
+      rgl_log("statetex totals: issued/skipped cc %lu/%lu ac %lu/%lu tpair %lu/%lu "
+              "ccv %lu/%lu hint %lu/%lu",
+              fxst.issued[FXST_F_CC], fxst.skipped[FXST_F_CC],
+              fxst.issued[FXST_F_AC], fxst.skipped[FXST_F_AC],
+              fxst.issued[FXST_F_TPAIR], fxst.skipped[FXST_F_TPAIR],
+              fxst.issued[FXST_F_CCV], fxst.skipped[FXST_F_CCV],
+              fxst.issued[FXST_F_HINT], fxst.skipped[FXST_F_HINT]);
+      rgl_log("statetex totals: eager loaded %lu (%lu KB); stayed lazy: target %lu "
+              "resident %lu no-pixels %lu genmip %lu incomplete %lu levels %lu "
+              "split %lu rescale %lu no-room %lu",
+              fxst_eager_reason[0], fxst_eager_bytes >> 10,
+              fxst_eager_reason[-FXST_EAGER_TARGET], fxst_eager_reason[-FXST_EAGER_RESIDENT],
+              fxst_eager_reason[-FXST_EAGER_NOPIXELS], fxst_eager_reason[-FXST_EAGER_GENMIP],
+              fxst_eager_reason[-FXST_EAGER_INCOMPLETE], fxst_eager_reason[-FXST_EAGER_LEVELS],
+              fxst_eager_reason[-FXST_EAGER_SPLIT], fxst_eager_reason[-FXST_EAGER_RESCALE],
+              fxst_eager_reason[-FXST_EAGER_NOROOM]);
+   }
    rgl_log("fxMesaDestroyContext: closing board (windowed=%d)", (int) fxMesa->windowed);
    rgl_sync("fxMesaDestroyContext: closing board (windowed=%d) -> grSstWinClose",
             (int) fxMesa->windowed);
@@ -1293,6 +1317,36 @@ fxMesaSwapBuffers(void)
          fxp_pipeline_runs = fxp_verts = 0; fxp_pipeline_cycles = 0;
          fxp_swap_cycles = 0;
          fxp_fixup = fxp_choose = fxp_begins = 0; fxp_imm_cycles = 0;
+         /* [retro3dfx 0.1.88] with RETROGL_EXT_SHADOW and/or RETROGL_EAGER_TEX
+          * on (never otherwise, so FX_PROFILE output is unchanged when both are
+          * off): per 100 frames, the combine/hint calls that reached Glide vs
+          * the ones the shadow skipped, the eager downloads, and every texture
+          * upload in the frames (fxTMMoveInTM + sub-image reloads: the
+          * downloads a timedemo pays for mid-frame). */
+         if (fxst_on > 0 || fxst_eager > 0) {
+            static unsigned long li[FXST_NFAM], lsk[FXST_NFAM];
+            static unsigned long lload, lbytes, lup, lmem;
+            const unsigned long up = fxMesaCurrentCtx ? fxMesaCurrentCtx->stats.texUpload : 0;
+            const unsigned long mem = fxMesaCurrentCtx ? fxMesaCurrentCtx->stats.memTexUpload : 0;
+            unsigned long d[2 * FXST_NFAM];
+            int k;
+            for (k = 0; k < FXST_NFAM; k++) {
+               d[2 * k] = fxst.issued[k] - li[k];
+               d[2 * k + 1] = fxst.skipped[k] - lsk[k];
+               li[k] = fxst.issued[k];
+               lsk[k] = fxst.skipped[k];
+            }
+            rgl_log("STATETEX f=%lu issued/skipped per 100 f: cc %lu/%lu ac %lu/%lu "
+                    "tpair %lu/%lu ccv %lu/%lu hint %lu/%lu | eager loads %lu (%lu KB) | "
+                    "texture uploads %lu (whole-texture moves-in %lu KB, eager included)",
+                    frames, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9],
+                    fxst_eager_reason[0] - lload, (fxst_eager_bytes - lbytes) >> 10,
+                    up - lup, (mem - lmem) >> 10);
+            lload = fxst_eager_reason[0];
+            lbytes = fxst_eager_bytes;
+            lup = up;
+            lmem = mem;
+         }
       }
    }
    if (TDFX_DEBUG & VERBOSE_DRIVER) {

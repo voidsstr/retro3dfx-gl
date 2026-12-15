@@ -92,10 +92,37 @@ static __inline unsigned long long fxp_rdtsc(void)
 }
 
 
+/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW=1 / RETROGL_EAGER_TEX=1 (fxstatetex.h
+ * holds the decisions and the reasoning). Both are read ONCE, at the first
+ * board open (fxSetupShadowReset runs right after grSstWinOpen, before any
+ * texture setup or glTexImage can reach this driver); -1 = not read yet, 0 =
+ * off, 1 = on. Every call site tests `> 0`, so until they are read - and when
+ * they are unset or anything but "1" - each site falls straight through to
+ * the Glide call it always made, with the same arguments, in the same order.
+ * fxst is global because FX_grHints_NoLock (fxglidew.c) shares it. */
+fxst_shadow fxst;
+int fxst_on = -1;
+int fxst_eager = -1;
+unsigned long fxst_eager_reason[FXST_EAGER_NREASON]; /* [0] = loaded, [-r] = skipped for r */
+unsigned long fxst_eager_bytes;
+
+static int
+fxst_env_is_1(const char *name)
+{
+   const char *e = getenv(name);
+   return (e != NULL && e[0] == '1' && e[1] == '\0');
+}
+
 void fxSetupShadowReset(void)
 {
    /* 0xff fill = impossible register values, so first use always issues */
    memset(&fxShadow, 0xff, sizeof(fxShadow));
+   if (fxst_on < 0) {
+      fxst_on = fxst_env_is_1("RETROGL_EXT_SHADOW");
+      fxst_eager = fxst_env_is_1("RETROGL_EAGER_TEX");
+   }
+   /* a board open / grGlideSetState replaced Glide's state behind us */
+   fxst_reset(&fxst);
 }
 
 static void fx_sh_grTexClampMode(GrChipID_t tmu, GrTextureClampMode_t s,
@@ -146,6 +173,11 @@ static void fx_sh_grTexCombine(GrChipID_t tmu,
       fxShadow.sh_tcomb[tmu].rinv = rinv; fxShadow.sh_tcomb[tmu].ainv = ainv;
    }
    fxp_texcomb_issued++;
+   /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW: Glide's grTexCombine clears this
+    * TMU's extended combine bits and resets its "texture in use" mask bit, so
+    * no extended TAC/TCC pair may be skipped after it (fxst_classic_tcomb). */
+   if (fxst_on > 0)
+      fxst_classic_tcomb(&fxst);
    grTexCombine(tmu, rf, rfac, af, afac, rinv, ainv);
 }
 
@@ -180,6 +212,9 @@ static void fx_sh_grAlphaCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
       return;
    fxShadow.sh_acomb.f = f; fxShadow.sh_acomb.fac = fac;
    fxShadow.sh_acomb.l = l; fxShadow.sh_acomb.o = o; fxShadow.sh_acomb.inv = inv;
+   /* [retro3dfx 0.1.88] a classic combine turns GR_COMBINEEXT_MODE off */
+   if (fxst_on > 0)
+      fxst_classic_ccac(&fxst);
    grAlphaCombine(f, fac, l, o, inv);
 }
 
@@ -193,7 +228,125 @@ static void fx_sh_grColorCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
       return;
    fxShadow.sh_ccomb.f = f; fxShadow.sh_ccomb.fac = fac;
    fxShadow.sh_ccomb.l = l; fxShadow.sh_ccomb.o = o; fxShadow.sh_ccomb.inv = inv;
+   /* [retro3dfx 0.1.88] a classic combine turns GR_COMBINEEXT_MODE off */
+   if (fxst_on > 0)
+      fxst_classic_ccac(&fxst);
    grColorCombine(f, fac, l, o, inv);
+}
+
+/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW=1: the Napalm combine-extension calls
+ * fxsetup.h makes at every texture setup, routed through fxstatetex.h's shadow
+ * (why each one is safe to skip, and why the TMU pair goes as a pair, is
+ * explained there). Off, each wrapper is one test of fxst_on and then the
+ * exact call the ICD always made.
+ *
+ * Where Glide's combine state can change behind this shadow, and what drops
+ * it (checked against every call site in the ICD):
+ *   - grSstWinOpen / grSstWinOpenExt / the windowed fxWinOpen (Glide's
+ *     assertDefaultState): fxSetupShadowReset after the board open
+ *     (fxMesaCreateContext);
+ *   - grGlideSetState (fxMesaMakeCurrent, the only caller): fxSetupShadowReset
+ *     right after it. grGlideGetState only reads;
+ *   - a classic grColorCombine / grAlphaCombine (GR_COMBINEEXT_MODE off) or
+ *     grTexCombine (clears a TMU's extended bits): the classic wrappers above;
+ *   - grReset(GR_VERTEX_PARAMETER) and the direct grVertexLayout calls in
+ *     FX_setupGrVertexLayout: fxst_layout there;
+ *   - Glide's own splash/banner/triangle-fill save and restore the whole state
+ *     (grGlideGetState ... grGlideSetState inside Glide), leaving it as it was.
+ * No other ICD code calls a combine-extension function, grConstantColorValueExt,
+ * grDisable(GR_COMBINEEXT_MODE) or a grVertexLayout of Q0/ST1/Q1 (fxg.c is the
+ * FX_TRAP_GLIDE trace shim, compiled out; glide3x_dxe.c is DJGPP-only). The
+ * fallback paths (fxMultipass_ColorSum) set texture state through
+ * fxSetupTexture, i.e. through these wrappers. */
+static void
+fx_sh_grColorCombineExt(fxMesaContext fxMesa,
+                        GrCCUColor_t a, GrCombineMode_t a_mode,
+                        GrCCUColor_t b, GrCombineMode_t b_mode,
+                        GrCCUColor_t c, FxBool c_invert,
+                        GrCCUColor_t d, FxBool d_invert,
+                        FxU32 shift, FxBool invert)
+{
+   if (fxst_on > 0) {
+      unsigned int k[FXST_NARG];
+      k[0] = a; k[1] = a_mode; k[2] = b; k[3] = b_mode; k[4] = c;
+      k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
+      if (!fxst_cc(&fxst, k))
+         return;
+      /* it turns GR_COMBINEEXT_MODE on: a classic re-issue must go out */
+      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
+   }
+   fxMesa->Glide.grColorCombineExt(a, a_mode, b, b_mode, c, c_invert,
+                                   d, d_invert, shift, invert);
+}
+
+static void
+fx_sh_grAlphaCombineExt(fxMesaContext fxMesa,
+                        GrACUColor_t a, GrCombineMode_t a_mode,
+                        GrACUColor_t b, GrCombineMode_t b_mode,
+                        GrACUColor_t c, FxBool c_invert,
+                        GrACUColor_t d, FxBool d_invert,
+                        FxU32 shift, FxBool invert)
+{
+   if (fxst_on > 0) {
+      unsigned int k[FXST_NARG];
+      k[0] = a; k[1] = a_mode; k[2] = b; k[3] = b_mode; k[4] = c;
+      k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
+      if (!fxst_ac(&fxst, k))
+         return;
+      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
+   }
+   fxMesa->Glide.grAlphaCombineExt(a, a_mode, b, b_mode, c, c_invert,
+                                   d, d_invert, shift, invert);
+}
+
+/* grTexAlphaCombineExt then grTexColorCombineExt on one TMU - the order every
+ * caller always used - skipped only as a whole */
+static void
+fx_sh_grTexCombineExtPair(fxMesaContext fxMesa, GrChipID_t tmu,
+                          const struct tdfx_combine_alpha_ext *al,
+                          const struct tdfx_combine_color_ext *co)
+{
+   if (fxst_on > 0) {
+      unsigned int ka[FXST_NARG], kc[FXST_NARG];
+      ka[0] = al->SourceA; ka[1] = al->ModeA; ka[2] = al->SourceB;
+      ka[3] = al->ModeB; ka[4] = al->SourceC; ka[5] = al->InvertC;
+      ka[6] = al->SourceD; ka[7] = al->InvertD; ka[8] = al->Shift;
+      ka[9] = al->Invert;
+      kc[0] = co->SourceA; kc[1] = co->ModeA; kc[2] = co->SourceB;
+      kc[3] = co->ModeB; kc[4] = co->SourceC; kc[5] = co->InvertC;
+      kc[6] = co->SourceD; kc[7] = co->InvertD; kc[8] = co->Shift;
+      kc[9] = co->Invert;
+      if (!fxst_tpair(&fxst, (int) tmu, ka, kc))
+         return;
+      /* The 0.1.52 classic grTexCombine shadow is stale from here, on BOTH
+       * TMUs: this pair rewrites the bits grTexCombine set on its own TMU,
+       * and ORs the other TMU's extended masks into that TMU's tmuMaskShadow
+       * bit, which a classic grTexCombine there would reset. (Off, nothing
+       * is dropped - today's behaviour, kept byte-for-byte; on Napalm that
+       * lets the TMU1-texture path skip TMU0's passthrough grTexCombine after
+       * a multitextured setup, leaving TMU0 on the multitexture combine.) */
+      memset(&fxShadow.sh_tcomb, 0xff, sizeof(fxShadow.sh_tcomb));
+   }
+   fxMesa->Glide.grTexAlphaCombineExt(tmu, al->SourceA, al->ModeA,
+                                      al->SourceB, al->ModeB,
+                                      al->SourceC, al->InvertC,
+                                      al->SourceD, al->InvertD,
+                                      al->Shift, al->Invert);
+   fxMesa->Glide.grTexColorCombineExt(tmu, co->SourceA, co->ModeA,
+                                      co->SourceB, co->ModeB,
+                                      co->SourceC, co->InvertC,
+                                      co->SourceD, co->InvertD,
+                                      co->Shift, co->Invert);
+}
+
+static void
+fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t value)
+{
+   if (fxst_on > 0 && !fxst_ccv(&fxst, (int) tmu, (unsigned int) value))
+      return;
+   fxMesa->Glide.grConstantColorValueExt(tmu, value);
 }
 
 /* Route every later call in this file through the shadow cache. */
@@ -209,6 +362,7 @@ static void fx_sh_grColorCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
 #include "tnl/t_context.h"
 #include "swrast.h"
 #include "texstore.h"
+#include "texobj.h"   /* [retro3dfx 0.1.88] _mesa_test_texobj_completeness (eager download) */
 
 
 static void
@@ -321,6 +475,142 @@ fxTexValidate(GLcontext * ctx, struct gl_texture_object *tObj)
    ti->validated = GL_TRUE;
 
    ti->info.data = NULL;
+}
+
+/* [retro3dfx 0.1.88] RETROGL_EAGER_TEX=1: download a texture when it is
+ * specified (glTexImage1D/2D, glCopyTexImage1D/2D through swrast's
+ * Driver.TexImage2D, glCompressedTexImage2D, and the glTexParameter changes
+ * that complete or re-shape it: MIN_FILTER, BASE_LEVEL, MAX_LEVEL) instead of
+ * at the first fxSetupTexture that binds it - which inside a timedemo is a
+ * frame. The decision is fxst_eager_where() (fxstatetex.h); this gathers its
+ * inputs and makes the same fxTMMoveInTM the first bind would make, with the
+ * placement fxSetupSingleTMU_NoLock would choose, and only when a free range
+ * fits - an eager download never evicts. lastTimeUsed and texBindNumber are
+ * not touched, so the eviction order is the one binding made. Re-specification
+ * still goes through fxTexInvalidate first (moved out, validated = FALSE),
+ * exactly as before; this only runs after it. Off, nothing calls this. */
+
+/* Mesa's own completeness rule, evaluated now without leaving a trace: it
+ * writes Complete/_IsPowerOfTwo/_MaxLevel/_MaxLambda, which Mesa recomputes at
+ * its next texture-state update (TexImage/TexParameter set Complete = FALSE);
+ * they are put back so Mesa's state is exactly what it was. */
+static GLboolean
+fx_eager_complete(GLcontext * ctx, struct gl_texture_object *t)
+{
+   const GLboolean c0 = t->Complete, p0 = t->_IsPowerOfTwo;
+   const GLint ml0 = t->_MaxLevel;
+   const GLfloat mlam0 = t->_MaxLambda;
+   GLboolean c;
+
+   _mesa_test_texobj_completeness(ctx, t);
+   c = t->Complete;
+   t->Complete = c0;
+   t->_IsPowerOfTwo = p0;
+   t->_MaxLevel = ml0;
+   t->_MaxLambda = mlam0;
+   return c;
+}
+
+/* The levels fxTexValidate + fxTMMoveInTM_NoLock read - minLevel = BaseLevel,
+ * maxLevel = MIN2(MaxLevel, Image[0][0]->MaxLog2), all of them when the min
+ * filter mipmaps, else the base alone - must each carry driver data and texels;
+ * *rescale reports whether FX_RESCALE_BIG_TEXURES_HACK would fire. */
+static GLboolean
+fx_eager_levels(fxMesaContext fxMesa, struct gl_texture_object *t, int *rescale)
+{
+   const GLboolean mip = (t->MinFilter != GL_NEAREST) && (t->MinFilter != GL_LINEAR);
+   GLint minl = t->BaseLevel, maxl, last, l;
+
+   *rescale = 0;
+   if (minl < 0 || minl >= MAX_TEXTURE_LEVELS || !t->Image[0][0])
+      return GL_FALSE;
+   maxl = MIN2(t->MaxLevel, t->Image[0][0]->MaxLog2);
+   last = mip ? maxl : minl;
+   if (last < minl || last >= MAX_TEXTURE_LEVELS)
+      return GL_FALSE;
+   for (l = minl; l <= last; l++) {
+      const struct gl_texture_image *im = t->Image[0][l];
+      if (!im || !im->DriverData || !im->Data)
+         return GL_FALSE;
+   }
+#if FX_RESCALE_BIG_TEXURES_HACK
+   if (!mip) {
+      const tfxMipMapLevel *mml = FX_MIPMAP_DATA(t->Image[0][minl]);
+      const GLint maxSize = 1 << fxMesa->textureMaxLod;
+      if (mml->width > maxSize || mml->height > maxSize)
+         *rescale = 1;
+   }
+   else if (maxl - minl > fxMesa->textureMaxLod)
+      *rescale = 1;
+#endif
+   return GL_TRUE;
+}
+
+/* the largest free range a texture could take from this TMU's pool without an
+ * eviction (fxTMFindStartAddr takes the first range that fits) */
+static FxU32
+fx_eager_room(fxMesaContext fxMesa, int tmu)
+{
+   const MemRange *r;
+   FxU32 best = 0;
+
+   if (fxMesa->HaveTexUma)
+      tmu = FX_TMU0;
+   for (r = fxMesa->tmFree[tmu]; r; r = r->next)
+      if (r->endAddr - r->startAddr > best)
+         best = r->endAddr - r->startAddr;
+   return best;
+}
+
+void
+fxTMEagerLoad(GLcontext * ctx, struct gl_texture_object *tObj, GLboolean havePixels)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   tfxTexInfo *ti = (tObj && tObj->DriverData) ? fxTMGetTexInfo(tObj) : NULL;
+   fxst_eager_in in;
+   int where, rescale = 0;
+
+   if (fxst_eager <= 0 || !fxMesa || !fxMesa->glideContext || !ti)
+      return;
+
+   memset(&in, 0, sizeof(in));
+   in.on = 1;
+   in.target_ok = (tObj->Target == GL_TEXTURE_1D || tObj->Target == GL_TEXTURE_2D);
+   in.resident = ti->isInTM;
+   in.have_pixels = havePixels;
+   in.genmip = tObj->GenerateMipmap;
+   in.lodblend = ti->LODblend;
+   in.two_tmus = fxMesa->haveTwoTMUs;
+   in.uma = fxMesa->HaveTexUma;
+   /* the expensive inputs only once the cheap ones pass */
+   if (in.target_ok && !in.resident && in.have_pixels && !in.genmip) {
+      in.complete = fx_eager_complete(ctx, tObj);
+      if (in.complete)
+         in.levels_ok = fx_eager_levels(fxMesa, tObj, &rescale);
+      in.needs_rescale = rescale;
+   }
+   where = fxst_eager_gate(&in);
+   if (where == 0) {
+      /* what the first bind would do first: validate (fills ti->info). A
+       * texture left validated but not resident is an ordinary state - an
+       * eviction leaves every evicted texture that way. */
+      fxTexValidate(ctx, tObj);
+      in.size = grTexTextureMemRequired(GR_MIPMAPLEVELMASK_BOTH, &(ti->info));
+      in.room0 = fx_eager_room(fxMesa, FX_TMU0);
+      in.room1 = (fxMesa->haveTwoTMUs && !fxMesa->HaveTexUma)
+                 ? fx_eager_room(fxMesa, FX_TMU1) : 0;
+      where = fxst_eager_where(&in);
+   }
+   if (where < 0) {
+      if (-where < FXST_EAGER_NREASON)
+         fxst_eager_reason[-where]++;
+      return;
+   }
+   fxTMMoveInTM(fxMesa, tObj, (where == FXST_EAGER_TMU1) ? FX_TMU1 : FX_TMU0);
+   if (ti->isInTM) {
+      fxst_eager_reason[0]++;
+      fxst_eager_bytes += in.size;
+   }
 }
 
 #if FX_DEBUG

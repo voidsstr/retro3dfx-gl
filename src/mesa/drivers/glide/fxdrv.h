@@ -560,6 +560,18 @@ struct tfxMesaContext
 extern void fxSetupFXUnits(GLcontext *);
 extern void fxSetupShadowReset(void); /* [retro3dfx] drop Glide state shadow */
 
+/* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW / RETROGL_EAGER_TEX (fxstatetex.h;
+ * defined in fxsetup.c, read once at the first board open: -1 = not read yet,
+ * 0 = off, 1 = on - every user tests `> 0`) */
+#include "fxstatetex.h"
+extern fxst_shadow fxst;
+extern int fxst_on;
+extern int fxst_eager;
+extern unsigned long fxst_eager_reason[FXST_EAGER_NREASON];
+extern unsigned long fxst_eager_bytes;
+extern void fxTMEagerLoad(GLcontext *ctx, struct gl_texture_object *tObj,
+                          GLboolean havePixels);
+
 /* [retro3dfx] windowed-Glide rendering (fxwindow.c) */
 #if defined(__WIN32__)
 extern GrContext_t fxWinOpen(fxMesaContext fxMesa, FxU32 hWnd, int w, int h, int wantAux);

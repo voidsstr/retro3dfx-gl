@@ -288,7 +288,7 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
          colorComb.SourceD = GR_CMBX_B;
       }
 
-      fxMesa->Glide.grConstantColorValueExt(tmu,
+      fx_sh_grConstantColorValueExt(fxMesa, tmu,
          (((GLuint)(envColor[0] * 255.0f))      ) |
          (((GLuint)(envColor[1] * 255.0f)) <<  8) |
          (((GLuint)(envColor[2] * 255.0f)) << 16) |
@@ -554,7 +554,7 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
                                   _mesa_lookup_enum_by_nr(texUnit->Combine.ModeA));
       }
 
-      fxMesa->Glide.grConstantColorValueExt(tmu,
+      fx_sh_grConstantColorValueExt(fxMesa, tmu,
          (((GLuint)(envColor[0] * 255.0f))      ) |
          (((GLuint)(envColor[1] * 255.0f)) <<  8) |
          (((GLuint)(envColor[2] * 255.0f)) << 16) |
@@ -571,49 +571,33 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
 
    /* On Napalm we simply put the color combine unit into passthrough mode
     * and do everything we need with the texture combine units. */
-   fxMesa->Glide.grColorCombineExt(GR_CMBX_TEXTURE_RGB,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   FXTRUE,
-                                   GR_CMBX_ZERO,
-                                   FXFALSE,
-                                   0,
-                                   FXFALSE);
-   fxMesa->Glide.grAlphaCombineExt(GR_CMBX_TEXTURE_ALPHA,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   FXTRUE,
-                                   GR_CMBX_ZERO,
-                                   FXFALSE,
-                                   0,
-                                   FXFALSE);
+   /* [retro3dfx 0.1.88] the four calls go through fxsetup.c's RETROGL_EXT_SHADOW
+    * wrappers: unset, each makes exactly the call it replaced (same order) */
+   fx_sh_grColorCombineExt(fxMesa,
+                           GR_CMBX_TEXTURE_RGB,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           FXTRUE,
+                           GR_CMBX_ZERO,
+                           FXFALSE,
+                           0,
+                           FXFALSE);
+   fx_sh_grAlphaCombineExt(fxMesa,
+                           GR_CMBX_TEXTURE_ALPHA,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           FXTRUE,
+                           GR_CMBX_ZERO,
+                           FXFALSE,
+                           0,
+                           FXFALSE);
 
-   fxMesa->Glide.grTexAlphaCombineExt(tmu,
-                                      alphaComb.SourceA,
-                                      alphaComb.ModeA,
-                                      alphaComb.SourceB,
-                                      alphaComb.ModeB,
-                                      alphaComb.SourceC,
-                                      alphaComb.InvertC,
-                                      alphaComb.SourceD,
-                                      alphaComb.InvertD,
-                                      alphaComb.Shift,
-                                      alphaComb.Invert);
-   fxMesa->Glide.grTexColorCombineExt(tmu,
-                                      colorComb.SourceA,
-                                      colorComb.ModeA,
-                                      colorComb.SourceB,
-                                      colorComb.ModeB,
-                                      colorComb.SourceC,
-                                      colorComb.InvertC,
-                                      colorComb.SourceD,
-                                      colorComb.InvertD,
-                                      colorComb.Shift,
-                                      colorComb.Invert);
+   /* grTexAlphaCombineExt(tmu, alphaComb) then grTexColorCombineExt(tmu, colorComb) */
+   fx_sh_grTexCombineExtPair(fxMesa, tmu, &alphaComb, &colorComb);
 }
 
 
@@ -634,28 +618,21 @@ fxSelectSingleTMUSrcNapalm_NoLock(fxMesaContext fxMesa, GLint tmu, FxBool LODble
       if (tmu != FX_TMU1) {
          /* disable tex1 */
          if (fxMesa->haveTwoTMUs) {
-            fxMesa->Glide.grTexAlphaCombineExt(FX_TMU1,
-                                               GR_CMBX_ZERO,
-                                               GR_FUNC_MODE_ZERO,
-                                               GR_CMBX_ZERO,
-                                               GR_FUNC_MODE_ZERO,
-                                               GR_CMBX_ZERO,
-                                               FXTRUE,
-                                               GR_CMBX_ZERO,
-                                               FXFALSE,
-                                               0,
-                                               FXFALSE);
-            fxMesa->Glide.grTexColorCombineExt(FX_TMU1,
-                                               GR_CMBX_ZERO,
-                                               GR_FUNC_MODE_ZERO,
-                                               GR_CMBX_ZERO,
-                                               GR_FUNC_MODE_ZERO,
-                                               GR_CMBX_ZERO,
-                                               FXTRUE,
-                                               GR_CMBX_ZERO,
-                                               FXFALSE,
-                                               0,
-                                               FXFALSE);
+            /* [retro3dfx 0.1.88] the same two calls (alpha, then colour, on
+             * TMU1, all-zero) through the RETROGL_EXT_SHADOW pair wrapper */
+            struct tdfx_combine_alpha_ext zalpha;
+            struct tdfx_combine_color_ext zcolor;
+            zalpha.SourceA = GR_CMBX_ZERO;  zalpha.ModeA = GR_FUNC_MODE_ZERO;
+            zalpha.SourceB = GR_CMBX_ZERO;  zalpha.ModeB = GR_FUNC_MODE_ZERO;
+            zalpha.SourceC = GR_CMBX_ZERO;  zalpha.InvertC = FXTRUE;
+            zalpha.SourceD = GR_CMBX_ZERO;  zalpha.InvertD = FXFALSE;
+            zalpha.Shift = 0;               zalpha.Invert = FXFALSE;
+            zcolor.SourceA = GR_CMBX_ZERO;  zcolor.ModeA = GR_FUNC_MODE_ZERO;
+            zcolor.SourceB = GR_CMBX_ZERO;  zcolor.ModeB = GR_FUNC_MODE_ZERO;
+            zcolor.SourceC = GR_CMBX_ZERO;  zcolor.InvertC = FXTRUE;
+            zcolor.SourceD = GR_CMBX_ZERO;  zcolor.InvertD = FXFALSE;
+            zcolor.Shift = 0;               zcolor.Invert = FXFALSE;
+            fx_sh_grTexCombineExtPair(fxMesa, FX_TMU1, &zalpha, &zcolor);
          }
 
 	 fxMesa->tmuSrc = FX_TMU0;
@@ -671,28 +648,23 @@ fxSelectSingleTMUSrcNapalm_NoLock(fxMesaContext fxMesa, GLint tmu, FxBool LODble
                       FXFALSE);
 #else
          /* [dBorca] why, oh why? doesn't work! stupid Glide? */
-         fxMesa->Glide.grTexAlphaCombineExt(FX_TMU0,
-                                            GR_CMBX_OTHER_TEXTURE_ALPHA,
-                                            GR_FUNC_MODE_X,
-                                            GR_CMBX_ZERO,
-                                            GR_FUNC_MODE_X,
-                                            GR_CMBX_ZERO,
-                                            FXTRUE,
-                                            GR_CMBX_ZERO,
-                                            FXFALSE,
-                                            0,
-                                            FXFALSE);
-         fxMesa->Glide.grTexColorCombineExt(FX_TMU0,
-                                            GR_CMBX_OTHER_TEXTURE_RGB,
-                                            GR_FUNC_MODE_X,
-                                            GR_CMBX_ZERO,
-                                            GR_FUNC_MODE_X,
-                                            GR_CMBX_ZERO,
-                                            FXTRUE,
-                                            GR_CMBX_ZERO,
-                                            FXFALSE,
-                                            0,
-                                            FXFALSE);
+         /* [retro3dfx 0.1.88] (compiled out) kept on the RETROGL_EXT_SHADOW
+          * pair wrapper so no extended combine can bypass the shadow */
+         {
+            struct tdfx_combine_alpha_ext palpha;
+            struct tdfx_combine_color_ext pcolor;
+            palpha.SourceA = GR_CMBX_OTHER_TEXTURE_ALPHA; palpha.ModeA = GR_FUNC_MODE_X;
+            palpha.SourceB = GR_CMBX_ZERO;  palpha.ModeB = GR_FUNC_MODE_X;
+            palpha.SourceC = GR_CMBX_ZERO;  palpha.InvertC = FXTRUE;
+            palpha.SourceD = GR_CMBX_ZERO;  palpha.InvertD = FXFALSE;
+            palpha.Shift = 0;               palpha.Invert = FXFALSE;
+            pcolor.SourceA = GR_CMBX_OTHER_TEXTURE_RGB; pcolor.ModeA = GR_FUNC_MODE_X;
+            pcolor.SourceB = GR_CMBX_ZERO;  pcolor.ModeB = GR_FUNC_MODE_X;
+            pcolor.SourceC = GR_CMBX_ZERO;  pcolor.InvertC = FXTRUE;
+            pcolor.SourceD = GR_CMBX_ZERO;  pcolor.InvertD = FXFALSE;
+            pcolor.Shift = 0;               pcolor.Invert = FXFALSE;
+            fx_sh_grTexCombineExtPair(fxMesa, FX_TMU0, &palpha, &pcolor);
+         }
 #endif
 
 	 fxMesa->tmuSrc = FX_TMU1;
@@ -825,26 +797,29 @@ fxSetupTextureNoneNapalm_NoLock(GLcontext * ctx)
    ** invert = tc_invert_output
    */
 
-   fxMesa->Glide.grColorCombineExt(GR_CMBX_ITRGB,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   GR_FUNC_MODE_ZERO,
-                                   GR_CMBX_ZERO,
-                                   FXTRUE,
-                                   GR_CMBX_ZERO,
-                                   FXFALSE,
-                                   0,
-                                   FXFALSE);
-   fxMesa->Glide.grAlphaCombineExt(GR_CMBX_ITALPHA,
-                                   GR_FUNC_MODE_X,
-                                   GR_CMBX_ZERO,
-                                   GR_FUNC_MODE_ZERO,
-                                   GR_CMBX_ZERO,
-                                   FXTRUE,
-                                   GR_CMBX_ZERO,
-                                   FXFALSE,
-                                   0,
-                                   FXFALSE);
+   /* [retro3dfx 0.1.88] through the RETROGL_EXT_SHADOW wrappers (fxsetup.c) */
+   fx_sh_grColorCombineExt(fxMesa,
+                           GR_CMBX_ITRGB,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           GR_FUNC_MODE_ZERO,
+                           GR_CMBX_ZERO,
+                           FXTRUE,
+                           GR_CMBX_ZERO,
+                           FXFALSE,
+                           0,
+                           FXFALSE);
+   fx_sh_grAlphaCombineExt(fxMesa,
+                           GR_CMBX_ITALPHA,
+                           GR_FUNC_MODE_X,
+                           GR_CMBX_ZERO,
+                           GR_FUNC_MODE_ZERO,
+                           GR_CMBX_ZERO,
+                           FXTRUE,
+                           GR_CMBX_ZERO,
+                           FXFALSE,
+                           0,
+                           FXFALSE);
 
    fxMesa->lastUnitsMode = FX_UM_NONE;
 }
