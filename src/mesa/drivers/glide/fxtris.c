@@ -1583,6 +1583,12 @@ void fxCheckIsInHardware( GLcontext *ctx )
    }
 }
 
+/* [retro3dfx 0.1.87] RETROGL_STRIPS (fxstrips.c, its own translation unit so
+ * that no function compiled before it moves) */
+extern int fxStripsInit( void (*render_primitive)( GLcontext *, GLenum ) );
+extern void fxStripsRenderTriangles( GLcontext *ctx, GLuint start,
+                                     GLuint count, GLuint flags );
+
 void fxDDInitTriFuncs( GLcontext *ctx )
 {
    TNLcontext *tnl = TNL_CONTEXT(ctx);
@@ -1593,6 +1599,11 @@ void fxDDInitTriFuncs( GLcontext *ctx )
       /* [retro3dfx] swap in the batched indexed-triangle renderer (one
        * grDrawVertexArray call per chunk vs one DLL call per triangle). */
       fx_render_tab_elts[GL_TRIANGLES] = fx_render_triangles_elts_batched;
+      /* [retro3dfx 0.1.87] RETROGL_STRIPS="1" or "2" (read once, here)
+       * puts the shared-vertex renderer in its place; anything else leaves
+       * the batched one */
+      if (fxStripsInit(fxRenderPrimitive))
+         fx_render_tab_elts[GL_TRIANGLES] = fxStripsRenderTriangles;
       firsttime = 0;
    }
 

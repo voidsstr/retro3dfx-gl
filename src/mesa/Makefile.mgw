@@ -123,7 +123,8 @@ DRIVER_SOURCES = \
 	drivers/glide/fxwgl.c \
 	drivers/glide/fxicd.c \
 	drivers/glide/fxprof.c \
-	drivers/glide/fxwindow.c
+	drivers/glide/fxwindow.c \
+	drivers/glide/fxstrips.c
 else
 ifeq ($(ICD),1)
 DRIVER_SOURCES = \
