@@ -1402,23 +1402,29 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 
    /* [retro3dfx 0.1.89] RETROGL_TEXCOMPRESS: the internal format this level is
     * stored as - one decision (fxtexcomp.h fxtc_teximage) for every
-    * glTexImage1D/2D, glCopyTexImage (swrast calls Driver.TexImage2D) and the
-    * generate-mipmap levels below, which recurse through here with the
-    * decided format. The default ("game") is what the two blocks that stood
-    * here did: [koolsmoky]'s FX_COMPRESS_S3TC_AS_FXT1_HACK stores S3TC/DXTn
-    * and legacy S3TC as FXT1 (rewriting IntFormat), FXT1 stays FXT1, and
-    * FX_TC_NAPALM - defined by no build - would store GL_COMPRESSED_RGB[A] as
-    * FXT1 on a Voodoo4/5. "off" stores each of them as its base format, GL_RGB
-    * / GL_RGBA, exactly as a plain GL_RGB / GL_RGBA request: that is the
-    * format fxDDChooseTextureFormat gets below and the level's IntFormat from
-    * here on. IsCompressed is Mesa's own is_compressed_format() unless the
-    * decision changed it. */
+    * glTexImage2D and glCopyTexImage2D (swrast calls Driver.TexImage2D), and
+    * every glTexImage1D (fxDDTexImage1D lands here; Mesa refuses a specific
+    * compressed format for 1D, and the generic ones stay uncompressed below).
+    * The default ("game") stores a compressed RGB/RGBA request as FXT1:
+    * [koolsmoky]'s FX_COMPRESS_S3TC_AS_FXT1_HACK block that stood here stores
+    * S3TC/DXTn and legacy S3TC as FXT1 (rewriting IntFormat), FXT1 stays FXT1,
+    * and the FX_TC_NAPALM block that stood beside it stores the generic
+    * GL_COMPRESSED_RGB[A] as FXT1. "off" stores each specific one as its base
+    * format, GL_RGB / GL_RGBA, exactly as a plain GL_RGB / GL_RGBA request:
+    * that is the format fxDDChooseTextureFormat gets below and the level's
+    * IntFormat from here on. IsCompressed is Mesa's own is_compressed_format()
+    * unless the decision changed it.
+    *
+    * tcNapalm is that FX_TC_NAPALM block's test, made at run time since the
+    * 0.1.89 review: no build ever defined the macro (an undefined macro is 0 in
+    * #if), so a game asking through GL_ARB_texture_compression's generic
+    * formats - advertised on exactly these boards (fxdd.c) - got uncompressed
+    * texels whatever it chose (Serious Sam's "Compressed" texture quality).
+    * A 2D texture only: FXT1 is a 2D format. The GL_SGIS_generate_mipmap
+    * recursion below re-enters with the decided format, never a compressed one
+    * (that extension is advertised only below a Voodoo4). */
    {
-#if FX_TC_NAPALM
-      const int tcNapalm = (fxMesa->type >= GR_SSTTYPE_Voodoo4);
-#else
-      const int tcNapalm = 0;
-#endif
+      const int tcNapalm = (fxMesa->type >= GR_SSTTYPE_Voodoo4 && target == GL_TEXTURE_2D);
       const fxtc_store tc = fxtc_teximage(fxtc_mode_cur, (unsigned int) internalFormat,
                                           FX_COMPRESS_S3TC_AS_FXT1_HACK, tcNapalm);
       if (tc.format != (unsigned int) internalFormat)
@@ -1430,6 +1436,8 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
          fxtc_kept++;
       else if (tc.compressed)
          fxtc_stored++;
+      else if (tc.nofxt1)
+         fxtc_nofxt1++;
    }
 
    /* choose the texture format */

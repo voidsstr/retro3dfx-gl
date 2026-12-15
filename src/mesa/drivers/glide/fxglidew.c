@@ -156,11 +156,12 @@ FX_grHints_NoLock(GrHint_t hintType, FxU32 hintMask)
    case GR_HINT_STWHINT:
       {
 	 /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW (on by default since 0.1.89,
-	  * "0" / "off" turns it off): every texture setup calls this, and each
-	  * grVertexLayout INVALIDATEs Glide's vertex layout (the next draw
-	  * re-derives its parameter table). The three calls below are a pure
-	  * function of hintMask, so an unchanged mask is skipped (fxstatetex.h
-	  * fxst_hint). Off: one test, then exactly as before. */
+	  * "0" / "off" / "false" / "no" turns it off): every texture setup
+	  * calls this, and each grVertexLayout INVALIDATEs Glide's vertex
+	  * layout (the next draw re-derives its parameter table). The three
+	  * calls below are a pure function of hintMask, so an unchanged mask
+	  * is skipped (fxstatetex.h fxst_hint). Off: one test, then exactly
+	  * as before. */
 	 if (fxst_on > 0 && !fxst_hint(&fxst, (unsigned int) hintMask))
 	    break;
 	 if (hintMask & GR_STWHINT_W_DIFF_TMU0)

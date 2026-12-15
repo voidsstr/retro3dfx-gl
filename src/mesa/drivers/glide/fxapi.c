@@ -871,13 +871,27 @@ fxMesaCreateContext(GLuint win,
  fxSetupShadowReset();   /* [retro3dfx] fresh Glide context = fresh registers */
  /* [retro3dfx 0.1.88/0.1.89] say which switches this process runs with (read
   * once, inside the first fxSetupShadowReset) - every context, since the
-  * shadow is on and texture compression honoured by default */
- rgl_log("statetex: RETROGL_EXT_SHADOW=%d%s RETROGL_EAGER_TEX=%d (fxstatetex.h)",
-         fxst_on > 0, fxst_on > 0 ? "" : " [off: the 0.1.86 combine path]", fxst_eager > 0);
+  * shadow is on and texture compression honoured by default. A value a
+  * switch does not know is named with the default it fell back to, and the
+  * shadow's line names its off switch, so ruling the shadow out of a
+  * mis-render takes only RETROGL_EXT_SHADOW=0. Below a Voodoo4 no compression
+  * extension is advertised, so RETROGL_TEXCOMPRESS has nothing to decide
+  * there. */
+ rgl_log("statetex: RETROGL_EXT_SHADOW=%d%s%s RETROGL_EAGER_TEX=%d (fxstatetex.h)",
+         fxst_on > 0,
+         fxst_on > 0 ? " (on by default; 0/off/false/no = the 0.1.86 combine path)"
+                     : " [off: the 0.1.86 combine path]",
+         fxst_known ? "" : " [the variable holds none of 0/off/false/no/1/on/true/yes:"
+                           " the default (on) applies]",
+         fxst_eager > 0);
  rgl_log("texcompress: RETROGL_TEXCOMPRESS=%s%s (fxtexcomp.h)",
-         fxtc_mode_cur == FXTC_OFF
+         fxMesa->type < GR_SSTTYPE_Voodoo4
+            ? "n/a - this board advertises no texture compression (only a Voodoo4/5 does)"
+            : fxtc_mode_cur == FXTC_OFF
             ? "off - a compressed internal format from glTexImage is stored uncompressed (GL_RGB/GL_RGBA)"
-            : "game - a compressed internal format from glTexImage is stored compressed (S3TC/DXTn as FXT1)",
+            : "game - a compressed RGB/RGBA internal format from a 2D glTexImage is stored as FXT1"
+              " (S3TC/DXTn, FXT1, GL_COMPRESSED_RGB[A]); generic alpha/luminance/intensity stay"
+              " uncompressed",
          fxtc_known ? "" : " [the variable holds none of 0/off/1/game: the default applies]");
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
@@ -1212,8 +1226,10 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
    if (fxst_eager > 0)
       fxst_pend_drop(&fxst_pend);
    /* [retro3dfx 0.1.88/0.1.89] totals of each switch that is on (the shadow
-    * by default), and of what RETROGL_TEXCOMPRESS decided, when it decided
-    * anything - "off" that never met a compressed request changed nothing */
+    * by default), and of what RETROGL_TEXCOMPRESS decided, when it met any
+    * compressed request - each one is counted once: stored as FXT1, kept
+    * uncompressed by "off", or one FXT1 has no form for (stored as asked in
+    * either mode) */
    if (fxst_on > 0)
       rgl_log("statetex totals: issued/skipped cc %lu/%lu ac %lu/%lu tpair %lu/%lu "
               "ccv %lu/%lu hint %lu/%lu",
@@ -1222,10 +1238,12 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxst.issued[FXST_F_TPAIR], fxst.skipped[FXST_F_TPAIR],
               fxst.issued[FXST_F_CCV], fxst.skipped[FXST_F_CCV],
               fxst.issued[FXST_F_HINT], fxst.skipped[FXST_F_HINT]);
-   if (fxtc_stored || fxtc_kept)
+   if (fxtc_stored || fxtc_kept || fxtc_nofxt1)
       rgl_log("texcompress totals: RETROGL_TEXCOMPRESS=%s: %lu glTexImage level(s) stored "
-              "compressed, %lu compressed request(s) stored uncompressed",
-              fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept);
+              "compressed (FXT1), %lu compressed request(s) stored uncompressed by \"off\", "
+              "%lu compressed request(s) FXT1 has no form for (generic alpha/luminance/"
+              "intensity, or 1D) stored uncompressed",
+              fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept, fxtc_nofxt1);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",
