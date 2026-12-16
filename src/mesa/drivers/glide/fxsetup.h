@@ -157,6 +157,19 @@
         break;                                                      \
     }
 
+/* [retro3dfx 0.1.94] fxdoom3.h FXCB_* (fxcb_sub_addsigned) -> the combiner's
+ * function mode */
+static GrCombineMode_t
+fxcb_grmode(int m)
+{
+   switch (m) {
+   case FXCB_ONE_MINUS:  return GR_FUNC_MODE_ONE_MINUS_X;
+   case FXCB_NEG:        return GR_FUNC_MODE_NEGATIVE_X;
+   case FXCB_MINUS_HALF: return GR_FUNC_MODE_X_MINUS_HALF;
+   default:              return GR_FUNC_MODE_X;
+   }
+}
+
 static void
 fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, GLboolean iterated)
 {
@@ -494,29 +507,39 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
                   colorComb.SourceD = GR_CMBX_B;
                   break;
              /* [retro3dfx 0.1.93] (r11 section 0.9) SUBTRACT and ADD_SIGNED
-              * map onto the combiner's B operand modes: Arg0 - Arg1 =
-              * (A + (-B)) * 1 + 0, Arg0 + Arg1 - .5 = (A + (B - .5)) * 1 + 0
-              * (exact for a plain Arg1; a ONE_MINUS operand on Arg1 has no
-              * B mode and is taken as plain). Any other mode used to send
-              * the uninitialised structs to Glide; it now passes Arg0
-              * through, as REPLACE. */
+              * map onto the combiner's operand modes: Arg0 - Arg1 =
+              * (A + (-B)) * 1 + 0, Arg0 + Arg1 - .5 = (A + (B - .5)) * 1 + 0.
+              * Any other mode used to send the uninitialised structs to
+              * Glide; it now passes Arg0 through, as REPLACE.
+              * [0.1.94] A ONE_MINUS operand on Arg1 was taken as plain (0.8 -
+              * (1 - 0.3) came out 0.5, not 0.1): the modes of both operands
+              * and the output inversion now come from fxdoom3.h
+              * fxcb_sub_addsigned, exact or within one 8-bit step; the one
+              * case with no setting (ADD_SIGNED, both ONE_MINUS, scaled) is
+              * sent to software by fx_check_IsInHardware. */
              case GL_SUBTRACT_ARB:
              case GL_ADD_SIGNED_EXT:
-                  TEXENV_SETUP_ARG_RGB(colorComb.SourceA,
-                                       texUnit->Combine.SourceRGB[0],
-                                       texUnit->Combine.OperandRGB[0],
-                                       localc, locala);
-                  TEXENV_SETUP_MODE_RGB(colorComb.ModeA,
-                                        texUnit->Combine.OperandRGB[0]);
-                  TEXENV_SETUP_ARG_RGB(colorComb.SourceB,
-                                       texUnit->Combine.SourceRGB[1],
-                                       texUnit->Combine.OperandRGB[1],
-                                       localc, locala);
-                  colorComb.ModeB = (texUnit->Combine.ModeRGB == GL_SUBTRACT_ARB)
-                                  ? GR_FUNC_MODE_NEGATIVE_X : GR_FUNC_MODE_X_MINUS_HALF;
-                  colorComb.SourceC = GR_CMBX_ZERO;
-                  colorComb.InvertC = FXTRUE;
-                  colorComb.SourceD = GR_CMBX_ZERO;
+                  {
+                     int ma, mb, inv;
+                     (void) fxcb_sub_addsigned(texUnit->Combine.ModeRGB == GL_SUBTRACT_ARB,
+                                               TEXENV_OPERAND_INVERTED(texUnit->Combine.OperandRGB[0]),
+                                               TEXENV_OPERAND_INVERTED(texUnit->Combine.OperandRGB[1]),
+                                               texUnit->Combine.ScaleShiftRGB, &ma, &mb, &inv);
+                     TEXENV_SETUP_ARG_RGB(colorComb.SourceA,
+                                          texUnit->Combine.SourceRGB[0],
+                                          texUnit->Combine.OperandRGB[0],
+                                          localc, locala);
+                     colorComb.ModeA = fxcb_grmode(ma);
+                     TEXENV_SETUP_ARG_RGB(colorComb.SourceB,
+                                          texUnit->Combine.SourceRGB[1],
+                                          texUnit->Combine.OperandRGB[1],
+                                          localc, locala);
+                     colorComb.ModeB = fxcb_grmode(mb);
+                     colorComb.SourceC = GR_CMBX_ZERO;
+                     colorComb.InvertC = FXTRUE;
+                     colorComb.SourceD = GR_CMBX_ZERO;
+                     colorComb.Invert = inv ? FXTRUE : FXFALSE;
+                  }
                   break;
              default:
                   TEXENV_SETUP_ARG_RGB(colorComb.SourceA,
@@ -586,24 +609,30 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
                   alphaComb.InvertC = FXTRUE;
                   alphaComb.SourceD = GR_CMBX_ZERO;
                   break;
-             /* [retro3dfx 0.1.93] as for RGB above */
+             /* [retro3dfx 0.1.93] as for RGB above ([0.1.94] fxcb_sub_addsigned) */
              case GL_SUBTRACT_ARB:
              case GL_ADD_SIGNED_EXT:
-                  TEXENV_SETUP_ARG_A(alphaComb.SourceA,
-                                     texUnit->Combine.SourceA[0],
-                                     texUnit->Combine.OperandA[0],
-                                     locala);
-                  TEXENV_SETUP_MODE_A(alphaComb.ModeA,
-                                      texUnit->Combine.OperandA[0]);
-                  TEXENV_SETUP_ARG_A(alphaComb.SourceB,
-                                     texUnit->Combine.SourceA[1],
-                                     texUnit->Combine.OperandA[1],
-                                     locala);
-                  alphaComb.ModeB = (texUnit->Combine.ModeA == GL_SUBTRACT_ARB)
-                                  ? GR_FUNC_MODE_NEGATIVE_X : GR_FUNC_MODE_X_MINUS_HALF;
-                  alphaComb.SourceC = GR_CMBX_ZERO;
-                  alphaComb.InvertC = FXTRUE;
-                  alphaComb.SourceD = GR_CMBX_ZERO;
+                  {
+                     int ma, mb, inv;
+                     (void) fxcb_sub_addsigned(texUnit->Combine.ModeA == GL_SUBTRACT_ARB,
+                                               TEXENV_OPERAND_INVERTED(texUnit->Combine.OperandA[0]),
+                                               TEXENV_OPERAND_INVERTED(texUnit->Combine.OperandA[1]),
+                                               texUnit->Combine.ScaleShiftA, &ma, &mb, &inv);
+                     TEXENV_SETUP_ARG_A(alphaComb.SourceA,
+                                        texUnit->Combine.SourceA[0],
+                                        texUnit->Combine.OperandA[0],
+                                        locala);
+                     alphaComb.ModeA = fxcb_grmode(ma);
+                     TEXENV_SETUP_ARG_A(alphaComb.SourceB,
+                                        texUnit->Combine.SourceA[1],
+                                        texUnit->Combine.OperandA[1],
+                                        locala);
+                     alphaComb.ModeB = fxcb_grmode(mb);
+                     alphaComb.SourceC = GR_CMBX_ZERO;
+                     alphaComb.InvertC = FXTRUE;
+                     alphaComb.SourceD = GR_CMBX_ZERO;
+                     alphaComb.Invert = inv ? FXTRUE : FXFALSE;
+                  }
                   break;
              default:
                   TEXENV_SETUP_ARG_A(alphaComb.SourceA,

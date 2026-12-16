@@ -445,6 +445,12 @@ unsigned long fxcm_big;      /* cube faces larger than FXCM_MAX_STORED, kept as 
 unsigned long fxs2_draws;    /* two-sided stencil draws walked twice over one transform */
 unsigned long fxs2_soft;     /* two-sided stencil states sent to software (not exact as a split) */
 unsigned long fxzb_states;   /* polygon-offset states taken by the hardware depth bias */
+/* [retro3dfx 0.1.94] the 0.1.93 audit's fixes (fxdoom3.h) */
+unsigned long fxs2_prims;    /* point/line runs inside a two-sided split given the front state once */
+unsigned long fxzb_inexact;  /* constant offsets left to the template: Glide's bias is x256 here (fxzb_exact) */
+unsigned long fxd3_unserved; /* DOT3 draws dropped: a unit-0 env / colour mask / lighting the emulation does not reproduce */
+unsigned long fxd3_tinted;   /* DOT3 draws whose primary colour was not white (drawn as if white) */
+unsigned long fxcb_soft;     /* combine states sent to software: ADD_SIGNED of two ONE_MINUS operands, scaled */
 
 void
 fxDoom3ReadSwitches(void)
@@ -645,6 +651,30 @@ fxcm_kind(const struct gl_texture_object *cube)
    return fxcm_kind_val[i];
 }
 
+/* [retro3dfx 0.1.94] fxdoom3.h fxd3_state_served: GL takes the dot with unit
+ * 0's output - the normal x the primary colour (MODULATE) - and the emulation
+ * stands for the normal alone, i.e. a WHITE primary colour (DOOM 3's pass 1
+ * leaves glColor3f(1,1,1)). The colour is per draw, not state, so a draw with
+ * any other R, G or B is drawn as if it were white and counted (fxd3_tinted,
+ * the doom3 totals line). Read before the vertex mode replaces the array. */
+static GLboolean
+fxd3_primary_white(const GLvector4f *c, GLuint count)
+{
+   const GLubyte *p;
+   GLuint i, n;
+
+   if (!c || !c->data || !count)
+      return GL_TRUE;
+   p = (const GLubyte *) c->data;
+   n = c->stride ? count : 1;
+   for (i = 0; i < n; i++, p += c->stride) {
+      const GLfloat *v = (const GLfloat *) p;
+      if (v[0] != 1.0F || v[1] != 1.0F || v[2] != 1.0F)
+         return GL_FALSE;
+   }
+   return GL_TRUE;
+}
+
 void
 fxd3PaletteForDraw(GLcontext *ctx)
 {
@@ -662,6 +692,8 @@ fxd3PaletteForDraw(GLcontext *ctx)
 
    if (!bump || !cube)
       return;
+   if (!fxd3_primary_white(VB->ColorPtr[0], VB->Count))
+      fxd3_tinted++;
    ti = bump->DriverData ? fxTMGetTexInfo(bump) : NULL;
    if (!ti && fxMesa->d3state == FXD3S_DOT3)
       return;
@@ -733,8 +765,9 @@ fxd3PaletteForDraw(GLcontext *ctx)
 }
 
 
-/* [retro3dfx 0.1.93] The LOD bias forced at texture setup: FX_LOD_BIAS when set
- * (since 0.1.86 none by default), else - only while the context renders with
+/* [retro3dfx 0.1.93] The LOD bias forced at texture setup: FX_LOD_BIAS when
+ * non-zero (unset, "0" or a value atof reads as 0 = none of its own - the
+ * same as unset since 0.1.86, so it does not win), else - only while the context renders with
  * anti-aliasing - RETROGL_AA_LOD_BIAS (fxdoom3.h fxaalb_bias): supersampling's
  * resolve averages the samples, which softens textures, and a negative bias
  * restores the sharpness (research doom3-v5/r08 section 9: "auto" = -0.5 at
@@ -2603,6 +2636,13 @@ static GrStencil_t convertGLStencilOp( GLenum op )
    return GR_STENCILOP_KEEP;   /* never get, silence compiler warning */
 }
 
+/* [retro3dfx 0.1.94] The three hooks below compare with the values of the
+ * LAST call, which with GL_EXT_stencil_two_side may have been for the other
+ * face (Mesa calls a hook only when the ACTIVE face's values changed): a front
+ * face set to the values the back face was just set to raised nothing, and the
+ * card kept the old front state (fxSetupStencil programs the front face from
+ * Mesa). With the extension advertised every call is a change, so it always
+ * raises FX_NEW_STENCIL; without it, the old test, call for call. */
 void
 fxDDStencilFunc (GLcontext *ctx, GLenum func, GLint ref, GLuint mask)
 {
@@ -2610,6 +2650,8 @@ fxDDStencilFunc (GLcontext *ctx, GLenum func, GLint ref, GLuint mask)
    tfxUnitsState *us = &fxMesa->unitsState;
 
    if (
+       ctx->Extensions.EXT_stencil_two_side
+       ||
        (us->stencilFunction != func)
        ||
        (us->stencilRefValue != ref)
@@ -2629,7 +2671,7 @@ fxDDStencilMask (GLcontext *ctx, GLuint mask)
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    tfxUnitsState *us = &fxMesa->unitsState;
 
-   if (us->stencilWriteMask != mask) {
+   if (ctx->Extensions.EXT_stencil_two_side || us->stencilWriteMask != mask) {
       us->stencilWriteMask = mask;
       fxMesa->new_state |= FX_NEW_STENCIL;
    }
@@ -2642,6 +2684,8 @@ fxDDStencilOp (GLcontext *ctx, GLenum sfail, GLenum zfail, GLenum zpass)
    tfxUnitsState *us = &fxMesa->unitsState;
 
    if (
+       ctx->Extensions.EXT_stencil_two_side
+       ||
        (us->stencilFailFunc != sfail)
        ||
        (us->stencilZFailFunc != zfail)
@@ -2708,7 +2752,11 @@ fxs2_cull_for(GLcontext *ctx, GLboolean cull_front)
  * state. With GL culling on only one walk is needed: culling back faces
  * leaves the one-sided front state as it is; culling front faces draws the
  * back faces with the back state. s2pass: 0 = nothing to undo, 1 = walk 1 of
- * 2, 2 = walk 2, 3 = the only walk, back state. */
+ * 2, 2 = walk 2, 3 = the only walk, back state.
+ * [0.1.94] The back state is for TRIANGLES: points and lines take the front
+ * state once (fxs2ProgramForPrim), so the state is programmed for the raster
+ * primitive in force once s2pass is known - the draw's first primitive
+ * notifies no change when it is the class the previous draw ended with. */
 void
 fxs2Begin(GLcontext *ctx)
 {
@@ -2719,15 +2767,42 @@ fxs2Begin(GLcontext *ctx)
        && (ctx->Polygon.CullFaceMode == GL_BACK
            || ctx->Polygon.CullFaceMode == GL_FRONT_AND_BACK))
       return;
-   fxs2ProgramFace(ctx, 1);
    fxs2_draws++;
    if (ctx->Polygon.CullFlag) {         /* GL_FRONT: GL culls them already */
       fxMesa->s2pass = 3;
+      fxs2ProgramForPrim(ctx);
       return;
    }
    fxMesa->s2cullOverride = (GLint) fxs2_cull_for(ctx, GL_TRUE);
    fxSetupCull(ctx);
    fxMesa->s2pass = 1;
+   fxs2ProgramForPrim(ctx);
+}
+
+/* [retro3dfx 0.1.94] fxdoom3.h fxs2_prim_face: inside a split (s2pass 1 or
+ * 3), the stencil state of the raster primitive in force - the back state for
+ * triangles; the front state for points and lines in the only walk; and in
+ * walk 1 of 2 a write mask of 0 for points and lines (walk 2 draws them with
+ * the front state, once). Called by fxs2Begin and at every raster primitive
+ * change (fxtris.c fxRasterPrimitive); walk 2 needs nothing (fxMultipass_
+ * TwoSide programs the front state, its write mask included, for everything). */
+void
+fxs2ProgramForPrim(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   int pf;
+
+   if (fxMesa->s2pass != 1 && fxMesa->s2pass != 3)
+      return;
+   pf = fxs2_prim_face(fxMesa->s2pass, fxMesa->raster_primitive == GL_TRIANGLES);
+   if (pf == FXS2_PF_NONE) {
+      fxMesa->Glide.grStencilMaskExt(0);
+      fxs2_prims++;
+      return;
+   }
+   fxs2ProgramFace(ctx, pf == FXS2_PF_BACK ? 1 : 0);
+   if (pf == FXS2_PF_FRONT)
+      fxs2_prims++;
 }
 
 GLboolean
@@ -2753,12 +2828,18 @@ fxMultipass_TwoSide(GLcontext *ctx, GLuint pass)
 }
 
 /* [retro3dfx 0.1.93] RETROGL_ZBIAS (fxdoom3.h fxzb_applies): the chip's
- * constant depth bias, programmed only when it changes */
+ * constant depth bias, programmed only when it changes.
+ * [0.1.94] The level the render state wants (zbiasOn/zbiasWant, fxtris.c
+ * fxDDChooseRenderState) goes to TRIANGLES only (fxdoom3.h fxzb_level_for):
+ * points and lines get none, as GL. Called at every state choice and at
+ * every raster primitive change (fxtris.c fxRasterPrimitive). */
 void
-fxSetupZBias(GLcontext *ctx, GLboolean on, FxI32 level)
+fxSetupZBias(GLcontext *ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
-   FxI32 want = on ? level : 0;
+   FxI32 want = (FxI32) fxzb_level_for(fxMesa->zbiasOn,
+                                       fxMesa->raster_primitive == GL_TRIANGLES,
+                                       (long) fxMesa->zbiasWant);
 
    if (fxMesa->zbiasValid && fxMesa->zbiasLevel == want)
       return;

@@ -1320,7 +1320,12 @@ void fxDDChooseRenderState(GLcontext *ctx)
     * the chip's own depth bias, so the draw keeps the batched path instead of
     * Mesa's per-triangle offset template (which divides by each triangle's
     * area only to multiply the slope by a factor of 0). One unit is one depth
-    * step, as Mesa's software offset adds (MRD 1.0). */
+    * step, as Mesa's software offset adds (MRD 1.0).
+    * [0.1.94] Not for stippled/smooth polygons (TRI_FALLBACK: swrast draws
+    * them through the LFB, which the bias never reaches - they keep the
+    * template), not where Glide's bias is x256 (a 16-bit context promoted by
+    * FX_GLIDE_BPP=32: fxzb_exact, counted), and the level reaches triangles
+    * only (fxSetupZBias, again at every raster primitive change). */
    {
       long zlevel = 0;
       GLboolean zb = GL_FALSE;
@@ -1328,12 +1333,19 @@ void fxDDChooseRenderState(GLcontext *ctx)
           && fxzb_applies(ctx->Polygon.OffsetFactor, ctx->Polygon.OffsetUnits,
                           ctx->Polygon.OffsetFill, ctx->Polygon.OffsetLine,
                           ctx->Polygon.OffsetPoint,
-                          (flags & DD_TRI_UNFILLED) != 0, &zlevel)) {
-         zb = GL_TRUE;
-         flags &= ~DD_TRI_OFFSET;
-         fxzb_states++;
+                          (flags & DD_TRI_UNFILLED) != 0,
+                          (flags & TRI_FALLBACK) != 0, &zlevel)) {
+         if (fxMesa->zbiasExact) {
+            zb = GL_TRUE;
+            flags &= ~DD_TRI_OFFSET;
+            fxzb_states++;
+         }
+         else
+            fxzb_inexact++;
       }
-      fxSetupZBias(ctx, zb, (FxI32) zlevel);
+      fxMesa->zbiasOn = zb;
+      fxMesa->zbiasWant = zb ? (FxI32) zlevel : 0;
+      fxSetupZBias(ctx);
    }
 
    if (flags & (ANY_FALLBACK_FLAGS|ANY_RASTER_FLAGS)) {
@@ -1479,6 +1491,8 @@ static void fxRunPipeline( GLcontext *ctx )
          fxd3_skipped++;
       else if (fxMesa->d3why == 2)
          fxd3_nopal++;
+      else if (fxMesa->d3why == 4)
+         fxd3_unserved++;   /* [0.1.94] fxdoom3.h fxd3_state_served */
       else
          fxcm_skipped++;
       return;
@@ -1518,6 +1532,13 @@ static void fxRasterPrimitive( GLcontext *ctx, GLenum prim )
    fxMesa->raster_primitive = prim;
 
    fxSetupCull(ctx);
+   /* [retro3dfx 0.1.94] per raster primitive, as the cull mode above: the
+    * depth bias offsets triangles only (RETROGL_ZBIAS, GL offsets polygons),
+    * and inside a two-sided stencil split a point or a line takes the front
+    * stencil state once (fxdoom3.h fxzb_level_for, fxs2_prim_face) */
+   fxSetupZBias(ctx);
+   if (fxMesa->s2pass == 1 || fxMesa->s2pass == 3)
+      fxs2ProgramForPrim(ctx);
 }
 
 

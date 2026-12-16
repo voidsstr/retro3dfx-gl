@@ -1785,6 +1785,8 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    fxMesa->d3palSrc = NULL;
    fxMesa->zbiasValid = GL_FALSE;
    fxMesa->zbiasLevel = 0;
+   fxMesa->zbiasOn = GL_FALSE;   /* [0.1.94] (zbiasExact: fxapi.c, after the open) */
+   fxMesa->zbiasWant = 0;
 
    fxMesa->unitsState.stencilWriteMask = 0xff;
 
@@ -2132,6 +2134,19 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
          *why = 1;
          return FXD3S_SKIP;
       }
+      /* [retro3dfx 0.1.94] fxdoom3.h fxd3_state_served: both ways of drawing
+       * it below give GL's value only for unit 0 MODULATE (or REPLACE, per
+       * draw), no lighting, and - per vertex - no R, G or B written; DOOM 3's
+       * bump pass is all three. Anything else is dropped (counted), as a cube
+       * draw the emulation cannot do. All of it is in _FX_NEW_IS_IN_HARDWARE
+       * (texture, colour, lighting state), so the gate follows it. */
+      if (!fxd3_state_served(fxd3_mode_cur, u0->EnvMode,
+                             ctx->Color.ColorMask[RCOMP] || ctx->Color.ColorMask[GCOMP]
+                             || ctx->Color.ColorMask[BCOMP],
+                             ctx->Light.Enabled)) {
+         *why = 4;
+         return FXD3S_SKIP;
+      }
       if (img && img->Format == GL_COLOR_INDEX)
          return FXD3S_DOT3;
       /* an unpaletted normal map (DOOM 3's generated flat one, or every one
@@ -2145,6 +2160,31 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
    }
    *why = 3;
    return FXD3S_SKIP;
+}
+
+/* [retro3dfx 0.1.94] fxdoom3.h fxcb_sub_addsigned: whether the Napalm
+ * combiner has a setting for this unit's GL_SUBTRACT / GL_ADD_SIGNED, RGB and
+ * alpha (fxsetup.h programs the setting) - every other mode is not judged */
+#define FXCB_INVERTED(op) ((op) == GL_ONE_MINUS_SRC_COLOR || (op) == GL_ONE_MINUS_SRC_ALPHA)
+static GLboolean
+fxcb_unit_served(const struct gl_texture_unit *u)
+{
+   const struct gl_tex_env_combine_state *c = &u->Combine;
+   int ma, mb, inv;
+
+   if (!u->_ReallyEnabled || u->EnvMode != GL_COMBINE_EXT)
+      return GL_TRUE;
+   if ((c->ModeRGB == GL_SUBTRACT_ARB || c->ModeRGB == GL_ADD_SIGNED_EXT)
+       && !fxcb_sub_addsigned(c->ModeRGB == GL_SUBTRACT_ARB,
+                              FXCB_INVERTED(c->OperandRGB[0]), FXCB_INVERTED(c->OperandRGB[1]),
+                              c->ScaleShiftRGB, &ma, &mb, &inv))
+      return GL_FALSE;
+   if ((c->ModeA == GL_SUBTRACT_ARB || c->ModeA == GL_ADD_SIGNED_EXT)
+       && !fxcb_sub_addsigned(c->ModeA == GL_SUBTRACT_ARB,
+                              FXCB_INVERTED(c->OperandA[0]), FXCB_INVERTED(c->OperandA[1]),
+                              c->ScaleShiftA, &ma, &mb, &inv))
+      return GL_FALSE;
+   return GL_TRUE;
 }
 
 /* Check if the hardware supports the current context
@@ -2272,6 +2312,16 @@ fx_check_IsInHardware(GLcontext * ctx)
    /* we can only do 1D/2D textures */
    if (ctx->Texture.Unit[0]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
       return FX_FALLBACK_TEXTURE_MAP;
+
+   /* [retro3dfx 0.1.94] a GL_ADD_SIGNED of two ONE_MINUS operands scaled by 2
+    * or 4 has no Napalm combiner setting (fxdoom3.h fxcb_sub_addsigned):
+    * swrast draws it, exactly, rather than the card approximately */
+   if (fxMesa->HaveCmbExt
+       && (!fxcb_unit_served(&ctx->Texture.Unit[0])
+           || (fxMesa->haveTwoTMUs && !fxcb_unit_served(&ctx->Texture.Unit[1])))) {
+      fxcb_soft++;
+      return FX_FALLBACK_TEXTURE_ENV;
+   }
 
    if (fxMesa->haveTwoTMUs) {
       /* [retro3dfx 0.1.93] a DOT3 draw's cube unit is consumed by the palette */

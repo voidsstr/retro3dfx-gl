@@ -190,6 +190,7 @@ _mesa_PushAttrib(GLbitfield mask)
       attr->RescaleNormals = ctx->Transform.RescaleNormals;
       attr->Scissor = ctx->Scissor.Enabled;
       attr->Stencil = ctx->Stencil.Enabled;
+      attr->StencilTwoSide = ctx->Stencil.TestTwoSide;   /* [retro3dfx 0.1.94] */
       attr->MultisampleEnabled = ctx->Multisample.Enabled;
       attr->SampleAlphaToCoverage = ctx->Multisample.SampleAlphaToCoverage;
       attr->SampleAlphaToOne = ctx->Multisample.SampleAlphaToOne;
@@ -518,7 +519,12 @@ pop_enable_group(GLcontext *ctx, const struct gl_enable_attrib *enable)
                    GL_POLYGON_STIPPLE);
    TEST_AND_UPDATE(ctx->Scissor.Enabled, enable->Scissor, GL_SCISSOR_TEST);
    TEST_AND_UPDATE(ctx->Stencil.Enabled, enable->Stencil, GL_STENCIL_TEST);
-   /* XXX two-sided stencil */
+   /* [retro3dfx 0.1.94] EXT_stencil_two_side: the two-side enable is in the
+    * enable group too ("stencil-buffer/enable") */
+   if (ctx->Extensions.EXT_stencil_two_side) {
+      TEST_AND_UPDATE(ctx->Stencil.TestTwoSide, enable->StencilTwoSide,
+                      GL_STENCIL_TEST_TWO_SIDE_EXT);
+   }
    TEST_AND_UPDATE(ctx->Multisample.Enabled, enable->MultisampleEnabled,
                    GL_MULTISAMPLE_ARB);
    TEST_AND_UPDATE(ctx->Multisample.SampleAlphaToCoverage,
@@ -1068,17 +1074,43 @@ _mesa_PopAttrib(void)
             break;
          case GL_STENCIL_BUFFER_BIT:
             {
-               const GLint face = 0; /* XXX stencil two side */
                const struct gl_stencil_attrib *stencil;
                stencil = (const struct gl_stencil_attrib *) attr->data;
                _mesa_set_enable(ctx, GL_STENCIL_TEST, stencil->Enabled);
                _mesa_ClearStencil(stencil->Clear);
-               _mesa_StencilFunc(stencil->Function[face], stencil->Ref[face],
-                                 stencil->ValueMask[face]);
-               _mesa_StencilMask(stencil->WriteMask[face]);
-               _mesa_StencilOp(stencil->FailFunc[face],
-                               stencil->ZFailFunc[face],
-                               stencil->ZPassFunc[face]);
+               if (ctx->Extensions.EXT_stencil_two_side) {
+                  /* [retro3dfx 0.1.94] EXT_stencil_two_side: both faces, the
+                   * active face and the two-side enable are in this group.
+                   * Mesa 6.2 restored face 0 only, through the setters, which
+                   * write the ACTIVE face - with GL_BACK active the front's
+                   * saved state went into the back face, and the front and
+                   * the active face were not restored (the 0.1.93 audit;
+                   * our ICD advertises the extension since 0.1.93). Each
+                   * face is restored with itself active, back first, then
+                   * the saved active face. */
+                  GLint face;
+                  _mesa_set_enable(ctx, GL_STENCIL_TEST_TWO_SIDE_EXT,
+                                   stencil->TestTwoSide);
+                  for (face = 1; face >= 0; face--) {
+                     _mesa_ActiveStencilFaceEXT(face ? GL_BACK : GL_FRONT);
+                     _mesa_StencilFunc(stencil->Function[face], stencil->Ref[face],
+                                       stencil->ValueMask[face]);
+                     _mesa_StencilMask(stencil->WriteMask[face]);
+                     _mesa_StencilOp(stencil->FailFunc[face],
+                                     stencil->ZFailFunc[face],
+                                     stencil->ZPassFunc[face]);
+                  }
+                  _mesa_ActiveStencilFaceEXT(stencil->ActiveFace ? GL_BACK : GL_FRONT);
+               }
+               else {
+                  const GLint face = 0; /* without the extension: Mesa 6.2's path */
+                  _mesa_StencilFunc(stencil->Function[face], stencil->Ref[face],
+                                    stencil->ValueMask[face]);
+                  _mesa_StencilMask(stencil->WriteMask[face]);
+                  _mesa_StencilOp(stencil->FailFunc[face],
+                                  stencil->ZFailFunc[face],
+                                  stencil->ZPassFunc[face]);
+               }
             }
             break;
          case GL_TRANSFORM_BIT:

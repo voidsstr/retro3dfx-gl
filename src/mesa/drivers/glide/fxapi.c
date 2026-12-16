@@ -918,28 +918,43 @@ fxMesaCreateContext(GLuint win,
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
- rgl_log("aa lod bias: RETROGL_AA_LOD_BIAS=%g%s - this context renders %d sample(s): %s",
-         (double) fxaalb_cur, fxaalb_known ? "" : " [unknown value: none applies]",
-         (int) fxMesa->fsaa,
-         getenv("FX_LOD_BIAS") ? "FX_LOD_BIAS is set and wins"
-         : (fxMesa->fsaa > 1 && fxaalb_cur != 0.0f) ? "forced at every texture setup"
-         : "no bias forced");
+ /* [retro3dfx 0.1.94] fxdoom3.h fxzb_exact: is Glide's depth bias one step of
+  * this context's Z? Not when FX_GLIDE_BPP=32 promoted a 16-bit open (our h5
+  * Glide, as 3dfx's, then multiplies the level by 256) - read back from Glide
+  * after the open, so a Glide that ignores FX_GLIDE_BPP is judged as it is */
  {
-    int ci;
-    char caps[1024];
-    size_t used = 0;
-    caps[0] = '\0';
-    for (ci = 0; rgl_caps[ci]; ci++) {
-       size_t n = strlen(rgl_caps[ci]);
-       if (used + n + 2 >= sizeof(caps))
-          break;
-       if (used)
-          caps[used++] = ' ';
-       memcpy(caps + used, rgl_caps[ci], n + 1);
-       used += n;
-    }
-    rgl_log("caps: %s", caps);
+    FxI32 gbits = FX_grGetInteger(GR_BITS_DEPTH);
+    fxMesa->zbiasExact = (GLboolean) fxzb_exact((int) depthSize, (int) gbits);
+    if (fxzb_mode_cur == FXDM_ON && !fxMesa->zbiasExact)
+       rgl_log("doom3: RETROGL_ZBIAS: %s - Glide's depth bias would not be one depth step "
+               "of this %d-bit depth context, so its polygon offsets take Mesa's per-triangle "
+               "path (fxdoom3.h fxzb_exact)",
+               gbits > 0 ? "Glide renders it at 32 bits per pixel (FX_GLIDE_BPP=32 promoted"
+                           " the 16-bit open: grDepthBiasLevel x256)"
+                         : "Glide did not report its depth (grGet GR_BITS_DEPTH failed)",
+               (int) depthSize);
  }
+ /* [retro3dfx 0.1.94] the decision fxForcedLodBias takes, not whether the
+  * variable exists: FX_LOD_BIAS unset, "0" or anything atof reads as 0 is no
+  * bias of its own (since 0.1.86) and does not win - RETROGL_AA_LOD_BIAS then
+  * applies under AA. 0.1.93 said "FX_LOD_BIAS is set and wins" for any value,
+  * the panel's "Neutral - 0" included, while the AA bias was forced. */
+ {
+    const float own_lb = fxForcedLodBias(NULL);
+    rgl_log("aa lod bias: RETROGL_AA_LOD_BIAS=%g%s - this context renders %d sample(s): %s%s",
+            (double) fxaalb_cur, fxaalb_known ? "" : " [unknown value: none applies]",
+            (int) fxMesa->fsaa,
+            own_lb != 0.0f ? "a non-zero FX_LOD_BIAS is set and wins"
+            : (fxMesa->fsaa > 1 && fxaalb_cur != 0.0f) ? "forced at every texture setup"
+            : "no bias forced",
+            (own_lb == 0.0f && getenv("FX_LOD_BIAS"))
+               ? " (FX_LOD_BIAS is set but reads 0, the same as unset: it does not win)" : "");
+ }
+ /* [retro3dfx 0.1.94] the whole table on ONE line, whatever its length
+  * (fxrlog.h rgl_log_list): 0.1.93 joined it into a 1 KB buffer and stopped
+  * at the first marker that did not fit - 7 of 38 never reached the log
+  * (RETROGL_AA_LOD_BIAS -1.0 on, every RETROGL_TNL_COMPACT marker), unsaid */
+ rgl_log_list("caps: ", rgl_caps);
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
   * process, and when nothing reached the remap - a game that picks its format
@@ -1334,20 +1349,30 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  tnl_compact_n[4], tnl_compact_n[3], tnl_compact_idx, tnl_compact_uniq,
                  tnl_compact_range);
    }
-   /* [retro3dfx 0.1.93] fxdoom3.h */
-   if (fxem_scope || fxzb_states)
+   /* [retro3dfx 0.1.93] fxdoom3.h ([0.1.94] + the audit fixes' counters) */
+   if (fxem_scope || fxzb_states || fxzb_inexact)
       rgl_log("doom3 totals: DOT3 draws %lu with %lu palette download(s), %lu kept the last "
               "palette (no usable light), %lu dropped by RETROGL_DOT3=skip, %lu dropped "
               "(normal map not paletted: set image_useNormalCompression 1), %lu drawn with the "
-              "per-vertex term alone (an unpaletted normal map, vertex mode); cube faces stored "
+              "per-vertex term alone (an unpaletted normal map, vertex mode), %lu dropped (a "
+              "unit-0 env, colour mask or lighting the emulation does not reproduce), %lu with "
+              "a primary colour that is not white (drawn as if white); cube faces stored "
               "%lu (%lu too large, dimensions only), cube objects classified %lu "
               "normalisation / %lu one colour / %lu per-vertex lookup, %lu cube draw(s) "
               "dropped; two-sided "
-              "stencil draws %lu walked twice over one transform, %lu state(s) sent to "
-              "software; constant polygon offsets in hardware: %lu state(s)",
+              "stencil draws %lu walked twice over one transform (%lu point/line run(s) in them "
+              "given the front state once), %lu state(s) sent to "
+              "software; constant polygon offsets in hardware: %lu state(s), %lu left to the "
+              "per-triangle path (Glide's bias x256 in this context)",
               fxd3_draws, fxd3_pals, fxd3_noL, fxd3_skipped, fxd3_nopal, fxd3_vonly,
+              fxd3_unserved, fxd3_tinted,
               fxcm_faces, fxcm_big, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
-              fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
+              fxcm_skipped, fxs2_draws, fxs2_prims, fxs2_soft, fxzb_states, fxzb_inexact);
+   /* [retro3dfx 0.1.94] fxdoom3.h fxcb_sub_addsigned */
+   if (fxcb_soft)
+      rgl_log("combine totals: %lu texture-combine state(s) sent to software: GL_ADD_SIGNED "
+              "of two ONE_MINUS operands with a scale of 2 or 4 has no Napalm combiner setting",
+              fxcb_soft);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

@@ -574,7 +574,9 @@ struct tfxMesaContext
     * (RETROGL_ZBIAS), zbiasValid = 0 until the first program. */
    GLuint d3state;
    GLuint d3why;		/* FXD3S_SKIP: 1 RETROGL_DOT3=skip, 2 DOT3 on an
-				 * unpaletted texture, 3 another cube/DOT3 use */
+				 * unpaletted texture, 3 another cube/DOT3 use,
+				 * 4 [0.1.94] a DOT3 state the emulation does
+				 * not reproduce (fxdoom3.h fxd3_state_served) */
    GLboolean d3palInHw;
    GLuint d3palKey;
    const void *d3palSrc;
@@ -584,6 +586,13 @@ struct tfxMesaContext
    GLboolean s2split;
    FxI32 zbiasLevel;
    GLboolean zbiasValid;
+   /* [retro3dfx 0.1.94] zbiasOn/zbiasWant: the level the render state wants
+    * (fxtris.c fxDDChooseRenderState); fxSetupZBias gives it to triangles
+    * only. zbiasExact: Glide's bias is one depth step of this context's Z
+    * (fxdoom3.h fxzb_exact, decided after the board open) */
+   GLboolean zbiasOn;
+   FxI32 zbiasWant;
+   GLboolean zbiasExact;
 
    GLint swapInterval;
    GLint maxPendingSwapBuffers;
@@ -940,12 +949,15 @@ extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */
 extern void fxcmForget(const struct gl_texture_object *cube);
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
+/* [retro3dfx 0.1.94] the 0.1.93 audit's fixes (fxsetup.c) */
+extern unsigned long fxs2_prims, fxzb_inexact, fxd3_unserved, fxd3_tinted, fxcb_soft;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);
 extern void fxd3PaletteForDraw(GLcontext *ctx);
 extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
 extern void fxs2Begin(GLcontext *ctx);
-extern void fxSetupZBias(GLcontext *ctx, GLboolean on, FxI32 level);
+extern void fxs2ProgramForPrim(GLcontext *ctx);
+extern void fxSetupZBias(GLcontext *ctx);
 extern void fxs2ProgramFace(GLcontext *ctx, GLint f);
 extern void fxShadowInvalidateTexSource(void);
 
