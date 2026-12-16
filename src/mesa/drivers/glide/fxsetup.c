@@ -686,10 +686,12 @@ fxd3PaletteForDraw(GLcontext *ctx)
          GLfloat (*q)[4] = (GLfloat (*)[4]) _mesa_realloc(fxd3_col_data,
                                                           fxd3_col_size * 4 * sizeof(GLfloat),
                                                           want * 4 * sizeof(GLfloat));
-         if (q) {
-            fxd3_col_data = q;
-            fxd3_col_size = want;
-         }
+         /* [0.1.94] _mesa_realloc frees the old block even when it fails, so
+          * the old pointer must not be kept (0.1.93 audit): a NULL leaves the
+          * array empty, the test below skips the per-vertex term for this
+          * draw, and the next DOT3 draw allocates afresh */
+         fxd3_col_data = q;
+         fxd3_col_size = q ? want : 0;
       }
       if (fxd3_col_data && count <= fxd3_col_size) {
          int kind = fxcm_kind(cube);
