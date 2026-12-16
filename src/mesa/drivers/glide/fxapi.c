@@ -917,6 +917,12 @@ fxMesaCreateContext(GLuint win,
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
+ rgl_log("aa lod bias: RETROGL_AA_LOD_BIAS=%g%s - this context renders %d sample(s): %s",
+         (double) fxaalb_cur, fxaalb_known ? "" : " [unknown value: none applies]",
+         (int) fxMesa->fsaa,
+         getenv("FX_LOD_BIAS") ? "FX_LOD_BIAS is set and wins"
+         : (fxMesa->fsaa > 1 && fxaalb_cur != 0.0f) ? "forced at every texture setup"
+         : "no bias forced");
  {
     int ci;
     char caps[1024];

@@ -80,6 +80,7 @@
 #define FXDOOM3_H
 
 #include <math.h>
+#include <stdlib.h>
 
 /* RETROGL_EMULATE */
 #define FXEM_NONE    0
@@ -227,6 +228,42 @@ fxdm_onoff(const char *e, int *known)
    if (known)
       *known = k;
    return mode;
+}
+
+/* RETROGL_AA_LOD_BIAS: the texture LOD bias forced while a context renders
+ * with anti-aliasing (an explicit FX_LOD_BIAS wins; fxsetup.c
+ * fxForcedLodBias). Supersampling's resolve averages the samples, which
+ * softens textures; a negative bias gives the sharpness back at some fill
+ * cost (research doom3-v5/r08 section 9):
+ *   unset / "0" / "off" = none (the default);
+ *   "auto"              = -0.5 at any sample count (r08's recommendation,
+ *                         within the aliasing-safe -0.5 x log2(samples));
+ *   a number            = that bias, clamped to [-2, 0]; a positive number
+ *                         or anything else is unknown (= none).
+ * *known = 0 for a value that is none of these. */
+static __inline float
+fxaalb_bias(const char *e, int *known)
+{
+   float b = 0.0f;
+   int k = 1;
+
+   if (fxdm_unset(e) || fxdm_off_word(e))
+      b = 0.0f;
+   else if (fxdm_word(e, "auto"))
+      b = -0.5f;
+   else {
+      char *end;
+      double v = strtod(e, &end);
+      while (*end == ' ' || *end == '\t')
+         end++;
+      if (end == e || *end || v > 0.0)
+         k = 0;
+      else
+         b = (float) (v < -2.0 ? -2.0 : v);
+   }
+   if (known)
+      *known = k;
+   return b;
 }
 
 /* 1 when the image path's base name starts with "doom3" and ends in ".exe",

@@ -929,6 +929,9 @@ extern int TDFX_DEBUG;
 extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
 extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
 extern int fxs2_mode_cur, fxs2_known, fxzb_mode_cur, fxzb_known;
+extern float fxaalb_cur;     /* RETROGL_AA_LOD_BIAS: the bias forced under AA (0 = none) */
+extern int fxaalb_known;
+extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;

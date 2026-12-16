@@ -431,6 +431,8 @@ fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t va
 int fxem_mode_cur = -1, fxem_known = 1, fxem_exe_d3 = 0, fxem_scope = 0;
 int fxd3_mode_cur = -1, fxd3_known = 1, fxcm_mode_cur = -1, fxcm_known = 1;
 int fxs2_mode_cur = -1, fxs2_known = 1, fxzb_mode_cur = -1, fxzb_known = 1;
+float fxaalb_cur = 0.0f;     /* RETROGL_AA_LOD_BIAS (fxdoom3.h fxaalb_bias) */
+int fxaalb_known = 1;
 unsigned long fxd3_draws;    /* DOT3 draws drawn with a palette */
 unsigned long fxd3_pals;     /* DOT3 palettes downloaded (a draw whose light texel matched the last one reuses it) */
 unsigned long fxd3_nopal;    /* DOT3 draws dropped: unit 0 was not paletted (image_useNormalCompression 0) */
@@ -455,6 +457,7 @@ fxDoom3ReadSwitches(void)
    fxcm_mode_cur = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
    fxs2_mode_cur = fxdm_onoff(getenv("RETROGL_STENCIL2S"), &fxs2_known);
    fxzb_mode_cur = fxdm_onoff(getenv("RETROGL_ZBIAS"), &fxzb_known);
+   fxaalb_cur = fxaalb_bias(getenv("RETROGL_AA_LOD_BIAS"), &fxaalb_known);
 }
 
 /* A table type change (DOT3 palette 6666 <-> the real table) changes how
@@ -584,6 +587,25 @@ fxd3PaletteForDraw(GLcontext *ctx)
    fxd3_download(fxMesa, ti->whichTMU == FX_TMU1 ? GR_TMU1 : GR_TMU0, src, key);
 }
 
+
+/* [retro3dfx 0.1.93] The LOD bias forced at texture setup: FX_LOD_BIAS when set
+ * (since 0.1.86 none by default), else - only while the context renders with
+ * anti-aliasing - RETROGL_AA_LOD_BIAS (fxdoom3.h fxaalb_bias): supersampling's
+ * resolve averages the samples, which softens textures, and a negative bias
+ * restores the sharpness (research doom3-v5/r08 section 9: "auto" = -0.5 at
+ * any sample count, within the aliasing-safe -0.5 x log2(samples)). Read once. */
+float
+fxForcedLodBias(fxMesaContext fxMesa)
+{
+   static float lodbias = 1e30f;
+   if (lodbias > 1e29f) {
+      const char *e = getenv("FX_LOD_BIAS");
+      lodbias = e ? (float) atof(e) : 0.0f;
+   }
+   if (lodbias != 0.0f)
+      return lodbias;
+   return (fxMesa && fxMesa->fsaa > 1) ? fxaalb_cur : 0.0f;
+}
 
 static void
 fxTexValidate(GLcontext * ctx, struct gl_texture_object *tObj)
@@ -1111,11 +1133,7 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
        * is no longer overwritten at every texture setup. FX_LOD_BIAS=<value>
        * still forces one, for whoever wants the old sharpening. */
       {
-         static float fx_default_lodbias = 1e30f;   /* read env once */
-         if (fx_default_lodbias > 1e29f) {
-            const char *e = getenv("FX_LOD_BIAS");
-            fx_default_lodbias = e ? (float) atof(e) : 0.0f;
-         }
+         float fx_default_lodbias = fxForcedLodBias(fxMesa);
          if (fx_default_lodbias != 0.0f) {
             grTexLodBiasValue(GR_TMU0, fx_default_lodbias);
             grTexLodBiasValue(GR_TMU1, fx_default_lodbias);
@@ -1159,11 +1177,7 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
       /* [retro3dfx opt/lod-bias] the forced bias on the active TMU, OFF by
        * default since 0.1.86 (see the double-TMU block above for why). */
       {
-         static float fx_default_lodbias1 = 1e30f;
-         if (fx_default_lodbias1 > 1e29f) {
-            const char *e = getenv("FX_LOD_BIAS");
-            fx_default_lodbias1 = e ? (float) atof(e) : 0.0f;
-         }
+         float fx_default_lodbias1 = fxForcedLodBias(fxMesa);
          if (fx_default_lodbias1 != 0.0f)
             grTexLodBiasValue(tmu, fx_default_lodbias1);
       }
