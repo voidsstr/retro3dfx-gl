@@ -25,6 +25,14 @@
 
 #define RGL_LOGFILE "C:\\retrogl.log"
 
+/* [retro3dfx 0.1.94] printf-checked: every rgl_log/rgl_sync call's arguments
+ * are type-checked against its format by the compiler (-Wall -> -Wformat;
+ * mingw maps printf to msvcrt's ms_printf, the library this DLL calls). The
+ * totals lines carry 20+ counters and four tracks merged into them in 0.1.94;
+ * a shifted %lu prints the wrong counter under the wrong name, silently. */
+static void rgl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rgl_sync(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
 static void __attribute__((unused))
 rgl_log(const char *fmt, ...)
 {
