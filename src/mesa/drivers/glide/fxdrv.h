@@ -579,6 +579,12 @@ struct tfxMesaContext
    GLuint d3palKey;
    const void *d3palSrc;
    GLuint d3palSerial;
+   /* [retro3dfx 0.1.94] fxd3pal.h (RETROGL_DOT3PAL fast/nodl): the source
+    * palette generation (fxd3p_gen) the table's DOT3 palette was built at, and
+    * the entries last SENT (the table at 6666 precision; valid while
+    * d3palInHw) - a palette equal to them is not sent again */
+   unsigned long d3palGen;
+   GLuint d3palHw[256];
    GLint s2pass;
    GLint s2cullOverride;
    GLboolean s2split;
@@ -922,6 +928,7 @@ extern int TDFX_DEBUG;
  * for a value that is none of the words. The counters are for the totals line
  * at context destruction (fxapi.c). */
 #include "fxdoom3.h"
+#include "fxd3pal.h"    /* [retro3dfx 0.1.94] RETROGL_DOT3PAL: the DOT3 palette made cheap */
 #define FXD3S_NONE 0
 #define FXD3S_DOT3 1
 #define FXD3S_SKIP 2
@@ -940,6 +947,11 @@ extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */
 extern void fxcmForget(const struct gl_texture_object *cube);
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
+/* [retro3dfx 0.1.94] RETROGL_DOT3PAL (fxd3pal.h; read with the others) and the
+ * source-palette generation every palette change bumps (fxddtex.c, fxapi.c) */
+extern int fxd3p_mode_cur, fxd3p_known;
+extern unsigned long fxd3p_gen;
+extern unsigned long fxd3p_kept, fxd3p_built, fxd3p_same, fxd3p_decodes, fxd3p_flats;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);
 extern void fxd3PaletteForDraw(GLcontext *ctx);

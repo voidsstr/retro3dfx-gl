@@ -504,6 +504,9 @@ fxDDTexDel(GLcontext * ctx, struct gl_texture_object *tObj)
 
    FREE(ti);
    tObj->DriverData = NULL;
+   /* [retro3dfx 0.1.94] its palette's address may be a new texture's next:
+    * no decoded normals (fxd3pal.h) may be found under it */
+   fxd3p_gen++;
 
    /* Free mipmap images and the texture object itself */
    _mesa_delete_texture_object(ctx, tObj);
@@ -625,6 +628,10 @@ fxDDTexPalette(GLcontext * ctx, struct gl_texture_object *tObj)
          tObj->DriverData = fxAllocTexObjData(fxMesa);
       ti = fxTMGetTexInfo(tObj);
       ti->paltype = convertPalette(fxMesa, ti->palette.data, &tObj->Palette);
+      /* [retro3dfx 0.1.94] a source palette changed in place: the DOT3
+       * palette's decoded-normal cache and table key no longer hold
+       * (fxd3pal.h; 0.1.93 kept a DOT3 palette built from the old entries) */
+      fxd3p_gen++;
       if (rgl_armed)
          rgl_sync_x("palette(texture %u) at swap %lu", (unsigned) tObj->Name, rgl_swaps);
       fxTexInvalidate(ctx, tObj);
@@ -642,6 +649,7 @@ fxDDTexPalette(GLcontext * ctx, struct gl_texture_object *tObj)
       fxMesa->d3palInHw = GL_FALSE;
       fxMesa->d3palKey = 0;
       fxMesa->d3palSerial++;
+      fxd3p_gen++;   /* [retro3dfx 0.1.94] fxd3pal.h: the decoded normals of the old table go */
       fxShadowInvalidateTexSource();
 
       /* [retro3dfx 0.1.79] QUIT-TRACE: Quake II resets the shared palette in
