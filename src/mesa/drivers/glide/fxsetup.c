@@ -451,6 +451,19 @@ unsigned long fxzb_inexact;  /* constant offsets left to the template: Glide's b
 unsigned long fxd3_unserved; /* DOT3 draws dropped: a unit-0 env / colour mask / lighting the emulation does not reproduce */
 unsigned long fxd3_tinted;   /* DOT3 draws whose primary colour was not white (drawn as if white) */
 unsigned long fxcb_soft;     /* combine states sent to software: ADD_SIGNED of two ONE_MINUS operands, scaled */
+/* [retro3dfx 0.1.94] RETROGL_DOT3PAL (fxd3pal.h): how the DOT3 palette is built
+ * and sent; fxd3p_gen counts source-palette changes (fxddtex.c, fxapi.c bump
+ * it) for the decoded-normal cache; the counters are for the totals line */
+int fxd3p_mode_cur = -1, fxd3p_known = 1;
+unsigned long fxd3p_gen = 1;
+unsigned long fxd3p_kept;    /* palette requests the table already held by key: nothing built */
+unsigned long fxd3p_built;   /* palettes built */
+unsigned long fxd3p_same;    /* built, not sent: the table held it at 6666 precision (or nodl) */
+unsigned long fxd3p_decodes; /* source palettes decoded (cache misses) */
+unsigned long fxd3p_flats;   /* DOT3 draws with the flat palette (vertex mode, light vectors disagreed) */
+unsigned long fxd3p_flatkept; /* of fxd3p_kept: flat palettes, which 0.1.93 re-sent per light texel */
+unsigned long fxd3p_constL;  /* DOT3 draws with one constant light vector (a stride-0 array) */
+static fxd3p_cache_t fxd3p_cache;
 
 void
 fxDoom3ReadSwitches(void)
@@ -461,6 +474,7 @@ fxDoom3ReadSwitches(void)
    fxem_exe_d3 = fxem_exe_is_doom3(fxwgl_exe_path());
    fxem_scope = fxem_in_scope(fxem_mode_cur, fxem_exe_d3);
    fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
+   fxd3p_mode_cur = fxd3p_mode(getenv("RETROGL_DOT3PAL"), &fxd3p_known);
    fxcm_mode_cur = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
    fxs2_mode_cur = fxdm_onoff(getenv("RETROGL_STENCIL2S"), &fxs2_known);
    fxzb_mode_cur = fxdm_onoff(getenv("RETROGL_ZBIAS"), &fxzb_known);
@@ -548,6 +562,61 @@ fxd3_download(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
    fxd3_pals++;
 }
 
+/* [retro3dfx 0.1.94] The DOT3 palette for key (the light texel | in the vertex
+ * mode FXD3_KEY_COHERENT) from source table src in the table, if it is not
+ * there already. RETROGL_DOT3PAL=0: 0.1.93's check - the key and the table's
+ * address - and fxd3_download above, unchanged but for the generation
+ * (fxd3p_keep with no flat sharing): a source table changed in place or freed
+ * since is not taken for the one the table was built from, which 0.1.93 did
+ * (the 0.1.93 audit: a texture's own palette rewritten by glColorTable keeps
+ * its address, and a freed texture's tfxTexInfo can come back at the same
+ * one). Otherwise fxd3pal.h fxd3p_prepare: nothing built when the table holds
+ * it by key (a flat palette whatever its light texel and source), else built
+ * from the cached decoded normals - bit-exact to fxd3_download's - and sent
+ * only when the table does not already hold it at 6666 precision. */
+static void
+fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
+{
+   GuTexPalette pal;
+   int vertex = fxd3_mode_cur == FXD3_VERTEX, decoded, r;
+
+   if (fxd3p_mode_cur == FXD3P_REF) {
+      if (fxd3p_keep(fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
+                     fxMesa->d3palGen, key | FXD3_KEY_VALID, src, fxd3p_gen, 0)) {
+         fxd3p_kept++;
+         return;
+      }
+      fxd3p_built++;
+      fxd3_download(fxMesa, tmu, src, key);
+      fxMesa->d3palGen = fxd3p_gen;
+      return;
+   }
+   r = fxd3p_prepare(fxd3p_mode_cur, vertex, key, (const unsigned int *) src, fxd3p_gen,
+                     fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
+                     fxMesa->d3palGen, fxMesa->d3palHw, &fxd3p_cache,
+                     (unsigned int *) pal.data, &decoded);
+   fxd3p_decodes += decoded;
+   if (r == FXD3P_KEEP) {
+      fxd3p_kept++;
+      if (fxd3p_flat(key, vertex))
+         fxd3p_flatkept++;   /* 0.1.93 keyed it by its light texel and re-sent it */
+      return;
+   }
+   fxd3p_built++;
+   if (r == FXD3P_SEND) {
+      fxMesa->Glide.grTexDownloadTableExt(tmu, GR_TEXTABLE_PALETTE_6666_EXT, &pal);
+      MEMCPY(fxMesa->d3palHw, pal.data, sizeof(fxMesa->d3palHw));
+      fxMesa->d3palInHw = GL_TRUE;
+      fxd3_pals++;
+   }
+   else
+      fxd3p_same++;
+   /* what the table holds now (SAME: a palette equal to it at 6666 precision) */
+   fxMesa->d3palKey = fxd3p_canon(key, vertex) | FXD3_KEY_VALID;
+   fxMesa->d3palSrc = src;
+   fxMesa->d3palGen = fxd3p_gen;
+}
+
 /* Texture setup, before a paletted texture is sourced: a DOT3 draw's unit-0
  * texture gets the DOT3 palette (for the last light texel; the draw's own is
  * set at its render start, fxd3PaletteForDraw); any other paletted texture
@@ -567,9 +636,7 @@ fxd3_palette_for_setup(GLcontext *ctx, struct gl_texture_object *tObj,
       GLuint key = (fxMesa->d3palKey & FXD3_KEY_VALID)
                  ? (fxMesa->d3palKey & (0xffffffu | FXD3_KEY_COHERENT))
                  : (0x8080ffu | FXD3_KEY_COHERENT);
-      if (!(fxMesa->d3palInHw && fxMesa->d3palSrc == src
-            && fxMesa->d3palKey == (key | FXD3_KEY_VALID)))
-         fxd3_download(fxMesa, tmu, src, key);
+      fxd3_ensure(fxMesa, tmu, src, key);   /* [0.1.94] 0.1.93's check under RETROGL_DOT3PAL=0 */
       fxShadowInvalidateTexSource();
       return GL_TRUE;
    }
@@ -716,45 +783,44 @@ fxd3PaletteForDraw(GLcontext *ctx)
       return;
    }
    fxd3_draws++;
+   if (stride == 0)
+      fxd3p_constL++;   /* [0.1.94] one constant light vector (fxdoom3.h fxd3_mean_dir) */
    key = ((GLuint) rgb[0] << 16) | ((GLuint) rgb[1] << 8) | rgb[2];
 
    if (fxd3_mode_cur == FXD3_VERTEX) {
-      GLuint i, count = VB->Count;
+      GLuint count = VB->Count;
       const GLfloat *t = (const GLfloat *) tc->data;
       if (fxd3_coherent(d, n))
          key |= FXD3_KEY_COHERENT;
-      if (count > fxd3_col_size) {
-         GLuint want = count + 256;
-         GLfloat (*q)[4] = (GLfloat (*)[4]) _mesa_realloc(fxd3_col_data,
-                                                          fxd3_col_size * 4 * sizeof(GLfloat),
-                                                          want * 4 * sizeof(GLfloat));
-         /* [0.1.94] _mesa_realloc frees the old block even when it fails, so
-          * the old pointer must not be kept (0.1.93 audit): a NULL leaves the
-          * array empty, the test below skips the per-vertex term for this
-          * draw, and the next DOT3 draw allocates afresh */
-         fxd3_col_data = q;
-         fxd3_col_size = q ? want : 0;
-      }
+      else if (fxMesa->d3state == FXD3S_DOT3)
+         fxd3p_flats++;   /* [0.1.94] the flat palette (fxd3pal.h) */
+      /* [0.1.94] fxd3pal.h fxd3p_col_grow: a new block (R, G, B = 1.0)
+       * before the old one is freed - 0.1.93's _mesa_realloc freed it on a
+       * failed allocation and kept the pointer */
+      fxd3_col_data = (GLfloat (*)[4]) fxd3p_col_grow(fxd3_col_data, &fxd3_col_size, count,
+                                                      256, _mesa_malloc, _mesa_free);
       if (fxd3_col_data && count <= fxd3_col_size) {
          int kind = fxcm_kind(cube);
-         float konst = fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]);
-         for (i = 0; i < count; i++, t += stride) {
-            float v[3], a;
-            GLubyte lv[3];
-            v[0] = t[0];
-            v[1] = tc->size > 1 ? t[1] : 0.0f;
-            v[2] = tc->size > 2 ? t[2] : 0.0f;
-            if (kind == FXCM_KIND_NORM) {
-               float l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-               a = (v[2] > 0.0f && l2 > 1e-12f) ? v[2] / (float) sqrt((double) l2) : 0.0f;
+         /* [0.1.94] the alpha alone (R, G, B hold 1.0 from the allocation),
+          * the size and the kind tested once, not at every vertex
+          * (fxd3pal.h fxd3p_vertex_terms: 0.1.93's values bit for bit) */
+         if (kind == FXCM_KIND_ANY) {
+            GLuint i, size = tc->size, run = stride ? count : 1;
+            for (i = 0; i < run; i++, t += stride) {
+               float v[3];
+               GLubyte lv[3];
+               v[0] = t[0];
+               v[1] = size > 1 ? t[1] : 0.0f;
+               v[2] = size > 2 ? t[2] : 0.0f;
+               fxd3_col_data[i][3] = fxcm_sample(cube, v, lv)
+                                   ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
             }
-            else if (kind == FXCM_KIND_CONST)
-               a = konst;
-            else
-               a = fxcm_sample(cube, v, lv) ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
-            fxd3_col_data[i][0] = fxd3_col_data[i][1] = fxd3_col_data[i][2] = 1.0f;
-            fxd3_col_data[i][3] = a;
+            if (!stride)   /* one constant vector: its term for every vertex */
+               fxd3p_vertex_terms(t, count, 0, 0, 0, fxd3_col_data[0][3], fxd3_col_data);
          }
+         else
+            fxd3p_vertex_terms(t, count, stride, (int) tc->size, kind == FXCM_KIND_NORM,
+                               fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]), fxd3_col_data);
          fxd3_col.data = fxd3_col_data;
          fxd3_col.start = (GLfloat *) fxd3_col_data;
          fxd3_col.count = count;
@@ -770,10 +836,8 @@ fxd3PaletteForDraw(GLcontext *ctx)
       return;
    }
    src = fxd3_src_palette(fxMesa, ti);
-   if (fxMesa->d3palInHw && fxMesa->d3palSrc == src
-       && fxMesa->d3palKey == (key | FXD3_KEY_VALID))
-      return;
-   fxd3_download(fxMesa, ti->whichTMU == FX_TMU1 ? GR_TMU1 : GR_TMU0, src, key);
+   /* [0.1.94] 0.1.93's check and download under RETROGL_DOT3PAL=0 */
+   fxd3_ensure(fxMesa, ti->whichTMU == FX_TMU1 ? GR_TMU1 : GR_TMU0, src, key);
 }
 
 

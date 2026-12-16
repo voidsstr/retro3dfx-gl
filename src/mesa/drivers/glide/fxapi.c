@@ -286,6 +286,9 @@ gl3DfxSetPaletteEXT(GLuint * pal)
 
    if (fxMesa) {
       fxMesa->haveGlobalPaletteTexture = 1;
+      /* [retro3dfx 0.1.94] this replaces any DOT3 palette in the table: it
+       * must not be taken for one that is still there (fxd3pal.h) */
+      fxMesa->d3palInHw = GL_FALSE;
 
       grTexDownloadTable(GR_TEXTABLE_PALETTE, (GuTexPalette *) pal);
    }
@@ -919,6 +922,18 @@ fxMesaCreateContext(GLuint win,
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
+ /* [retro3dfx 0.1.94] fxd3pal.h: how the DOT3 palette is built and sent */
+ rgl_log("doom3: RETROGL_DOT3PAL=%s%s (fxd3pal.h) - %s", fxd3p_mode_name(fxd3p_mode_cur),
+         fxd3p_known ? "" : " [unknown value: fast applies]",
+         fxd3p_mode_cur == FXD3P_REF
+         ? "0.1.93's palette builders, a download whenever the light texel (or the"
+           " source table) changes"
+         : fxd3p_mode_cur == FXD3P_NODL
+         ? "MEASUREMENT ONLY: built as fast, but sent only when no DOT3 palette is in the"
+           " table - the bump shading is WRONG"
+         : "each palette from cached decoded normals in integer arithmetic (bit-exact to"
+           " 0.1.93's), a flat palette keyed without its light texel, and not sent when"
+           " the table holds it at the card's 6-bit precision");
  /* [retro3dfx 0.1.94] fxdoom3.h fxzb_exact: is Glide's depth bias one step of
   * this context's Z? Not when FX_GLIDE_BPP=32 promoted a 16-bit open (our h5
   * Glide, as 3dfx's, then multiplies the level by 256) - read back from Glide
@@ -1228,6 +1243,9 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
 
    /* [retro3dfx 0.1.79] QUIT-TRACE (fxrlog.h) */
    rgl_sync("fxMesaDestroyContext: enter at swap %lu", rgl_swaps);
+   /* [retro3dfx 0.1.94] this context's global palette address may be the next
+    * context's: no decoded normals (fxd3pal.h) may be found under it */
+   fxd3p_gen++;
 
    if (fxMesa->verbose) {
       fprintf(stderr, "Misc Stats:\n");
@@ -1424,6 +1442,20 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
       rgl_log("combine totals: %lu texture-combine state(s) sent to software: GL_ADD_SIGNED "
               "of two ONE_MINUS operands with a scale of 2 or 4 has no Napalm combiner setting",
               fxcb_soft);
+   /* [retro3dfx 0.1.94] fxd3pal.h: what the DOT3 palettes cost */
+   if (fxem_scope && (fxd3_draws || fxd3p_kept || fxd3p_built))
+      rgl_log("d3pal totals: RETROGL_DOT3PAL=%s - %lu palette request(s) the table already "
+              "held by key (nothing built; %lu of them a flat palette, which 0.1.93 keyed "
+              "by its light texel and sent again), %lu palette(s) built (%lu source "
+              "palette(s) decoded), %lu built but not sent (%s), %lu sent (= the downloads "
+              "above); %lu DOT3 draw(s) with the flat palette (light vectors disagreed), "
+              "%lu with one constant light vector (a stride-0 array: 0.1.93 kept the last "
+              "palette for them)",
+              fxd3p_mode_name(fxd3p_mode_cur), fxd3p_kept, fxd3p_flatkept, fxd3p_built,
+              fxd3p_decodes, fxd3p_same,
+              fxd3p_mode_cur == FXD3P_NODL ? "nodl: a DOT3 palette was in the table - "
+              "the picture is WRONG" : "the table held it at 6666 precision",
+              fxd3_pals, fxd3p_flats, fxd3p_constL);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",
