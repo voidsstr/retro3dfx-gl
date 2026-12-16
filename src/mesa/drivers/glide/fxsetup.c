@@ -458,7 +458,13 @@ fxDoom3ReadSwitches(void)
    fxs2_mode_cur = fxdm_onoff(getenv("RETROGL_STENCIL2S"), &fxs2_known);
    fxzb_mode_cur = fxdm_onoff(getenv("RETROGL_ZBIAS"), &fxzb_known);
    fxaalb_cur = fxaalb_bias(getenv("RETROGL_AA_LOD_BIAS"), &fxaalb_known);
+   /* tnl/t_array_api.c: glDrawElements without the per-index loopback */
+   {
+      extern int tnl_compact_mode;
+      tnl_compact_mode = fxdm_onoff(getenv("RETROGL_TNL_COMPACT"), &fxtnlc_known);
+   }
 }
+int fxtnlc_known = 1;
 
 /* A table type change (DOT3 palette 6666 <-> the real table) changes how
  * Glide reads a P_8 texture, and Glide decides that at grTexSource time

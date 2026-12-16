@@ -1319,6 +1319,20 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "%lu compressed request(s) FXT1 has no form for (generic alpha/luminance/"
               "intensity, or 1D) stored uncompressed",
               fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept, fxtc_nofxt1);
+   /* [retro3dfx 0.1.93] tnl/t_array_api.c RETROGL_TNL_COMPACT */
+   {
+      extern int tnl_compact_mode;
+      extern unsigned long tnl_compact_n[5], tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
+      if (tnl_compact_mode >= 0)
+         rgl_log("tnl compact totals: RETROGL_TNL_COMPACT=%d%s - glDrawElements: %lu on Mesa's "
+                 "own range path, %lu rebased, %lu gathered (%lu chunk(s)), %lu per-index "
+                 "loopback; compacted draws: %lu indices, %lu unique vertices, %lu in their "
+                 "index ranges",
+                 tnl_compact_mode, fxtnlc_known ? "" : " [unknown value: on]",
+                 tnl_compact_n[0], tnl_compact_n[1], tnl_compact_n[2],
+                 tnl_compact_n[4], tnl_compact_n[3], tnl_compact_idx, tnl_compact_uniq,
+                 tnl_compact_range);
+   }
    /* [retro3dfx 0.1.93] fxdoom3.h */
    if (fxem_scope || fxzb_states)
       rgl_log("doom3 totals: DOT3 draws %lu with %lu palette download(s), %lu kept the last "
