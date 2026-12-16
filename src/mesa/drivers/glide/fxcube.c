@@ -760,6 +760,9 @@ fxcf_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
       int face, n, i;
 
       e[0] = e0; e[1] = e1; e[2] = e2;
+      /* a tie-break only: an edge is cut from the end its VALUES order first
+       * (fxcube.h fxcf_first) - the same edge may reach the binner through
+       * separate vertex copies at other indices */
       rank[0] = e0; rank[1] = e1; rank[2] = e2;
       for (face = 0; face < FXCF_NFACES; face++) {
          if (fxcf_reject(face, fxcf_dir[e0], fxcf_dir[e1], fxcf_dir[e2]))
