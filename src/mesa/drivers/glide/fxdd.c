@@ -2060,6 +2060,8 @@ fxDDInitExtensions(GLcontext * ctx)
    /* this requires _tnl_vertex_cull_stage in the pipeline */
    _mesa_enable_extension(ctx, "EXT_cull_vertex");
 
+#endif
+
    /* [retro3dfx 0.1.93] DOOM 3-class features (fxdoom3.h), for the processes
     * RETROGL_EMULATE names (by default an image called doom3*.exe): DOOM 3
     * 1.3 refuses to start without cube maps and DOT3, and takes its one-draw
@@ -2067,8 +2069,8 @@ fxDDInitExtensions(GLcontext * ctx)
    fxDoom3ReadSwitches();
    if (fxem_scope) {
       if (fxcm_mode_cur != FXCM_OFF) {
+         /* (Mesa 6.2's table has no GL_EXT_texture_cube_map alias) */
          _mesa_enable_extension(ctx, "GL_ARB_texture_cube_map");
-         _mesa_enable_extension(ctx, "GL_EXT_texture_cube_map");
       }
       if (fxd3_mode_cur != FXD3_OFF && fxMesa->HaveCmbExt) {
          _mesa_enable_extension(ctx, "GL_ARB_texture_env_dot3");
@@ -2077,7 +2079,6 @@ fxDDInitExtensions(GLcontext * ctx)
       if (fxs2_mode_cur == FXDM_ON && fxMesa->haveHwStencil)
          _mesa_enable_extension(ctx, "GL_EXT_stencil_two_side");
    }
-#endif
 }
 
 
