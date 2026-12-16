@@ -40,6 +40,28 @@ rgl_log(const char *fmt, ...)
    fclose(f);
 }
 
+/* [retro3dfx 0.1.94] ONE line: prefix, then every item of a NULL-ended list,
+ * space-separated. No buffer, so nothing can be cut: 0.1.93 joined the
+ * capability table (fxcaps.h) into char caps[1024] and stopped at the first
+ * marker that did not fit - 7 of its 38 never reached the log, unsaid. */
+static void __attribute__((unused))
+rgl_log_list(const char *prefix, const char *const *items)
+{
+   int i;
+   FILE *f = fopen(RGL_LOGFILE, "a");
+   if (!f)
+      return;
+   fputs(prefix, f);
+   for (i = 0; items[i]; i++) {
+      if (i)
+         fputc(' ', f);
+      fputs(items[i], f);
+   }
+   fputc('\n', f);
+   fflush(f);
+   fclose(f);
+}
+
 /* [retro3dfx 0.1.79] QUIT-TRACE: disk-flushed lines for the V5 6000 AA
  * freeze at a game's quit (2026-09-30: Quake II at SSTH3_SLI_AA_CONFIGURATION=6
  * froze .124 between its last frame and its shutdown gamma reset, a window the
