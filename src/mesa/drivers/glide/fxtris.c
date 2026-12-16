@@ -1613,6 +1613,7 @@ void fxCheckIsInHardware( GLcontext *ctx )
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    GLuint oldfallback = fxMesa->fallback;
+   GLuint oldd3 = fxMesa->d3state;     /* [retro3dfx 0.1.94] */
    GLuint newfallback = fx_check_IsInHardware( ctx );
 
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw that needs software
@@ -1624,6 +1625,19 @@ void fxCheckIsInHardware( GLcontext *ctx )
       newfallback = 0;
    }
    fxMesa->fallback = newfallback;
+
+   /* [retro3dfx 0.1.94] the texture setup follows the DOT3 state itself
+    * (fxdoom3.h fxd3_resetup): it reads d3state (the untextured combine of a
+    * per-vertex DOT3 draw, the DOT3 palette and its paletted source, the
+    * alpha shift), but a cube bind, a cube face upload, a cube
+    * glTexParameter or a glDeleteTextures of a bound cube change d3state
+    * through hooks that return early for cube targets, so 0.1.93 drew the
+    * next draw on the previous state's setup (the 0.1.93 audit). fxRunPipeline
+    * runs the setup after this call, so the same draw gets it. */
+   if (fxd3_resetup(oldd3, fxMesa->d3state, (fxMesa->new_state & FX_NEW_TEXTURING) != 0)) {
+      fxMesa->new_state |= FX_NEW_TEXTURING;
+      fxd3_resetups++;
+   }
 
    if (newfallback) {
       if (oldfallback == 0) {

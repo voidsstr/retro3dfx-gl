@@ -442,6 +442,9 @@ unsigned long fxd3_vonly;    /* DOT3 draws on an unpaletted normal map drawn wit
 unsigned long fxcm_skipped;  /* draws dropped because they sample a cube map another way */
 unsigned long fxcm_faces;    /* cube faces stored (level 0) */
 unsigned long fxcm_big;      /* cube faces larger than FXCM_MAX_STORED, kept as dimensions only */
+unsigned long fxcm_nulls;    /* [0.1.94] cube faces specified without texels: zeroed storage for their sub-images */
+unsigned long fxcm_freed;    /* [0.1.94] cube texture objects freed (fxDDTexDel; 0.1.93 leaked them) */
+unsigned long fxd3_resetups; /* [0.1.94] d3state changes that raised FX_NEW_TEXTURING themselves */
 unsigned long fxs2_draws;    /* two-sided stencil draws walked twice over one transform */
 unsigned long fxs2_soft;     /* two-sided stencil states sent to software (not exact as a split) */
 unsigned long fxzb_states;   /* polygon-offset states taken by the hardware depth bias */

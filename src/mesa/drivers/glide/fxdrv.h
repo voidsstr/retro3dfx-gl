@@ -954,6 +954,10 @@ extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern int fxtnlc_known;     /* RETROGL_TNL_COMPACT held a known word (tnl_compact_mode) */
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
+/* [0.1.94] cube faces given storage without texels (zeroed, for their sub-images),
+ * cube texture objects freed (0.1.93 leaked every one), d3state changes that
+ * raised the texture setup themselves (fxCheckIsInHardware) */
+extern unsigned long fxcm_nulls, fxcm_freed, fxd3_resetups;
 extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */
 extern void fxcmForget(const struct gl_texture_object *cube);
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
@@ -971,6 +975,7 @@ extern void fxShadowInvalidateTexSource(void);
 extern unsigned long fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces;
 extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_levels, fxcf_stale;
 extern unsigned long fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost;
+extern unsigned long fxcf_layout;
 extern GLboolean fxcfReady(GLcontext *ctx, GLuint unit);
 extern void fxcfInstallRender(GLcontext *ctx);
 extern void fxcfRenderStart(GLcontext *ctx);

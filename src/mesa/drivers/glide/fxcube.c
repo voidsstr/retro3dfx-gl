@@ -74,6 +74,8 @@ unsigned long fxcf_noraster;  /* draws dropped: flat/two-side lit/offset/unfille
 unsigned long fxcf_soft;      /* draws dropped: software needed for another reason */
 unsigned long fxcf_prims;     /* points and lines dropped from face draws */
 unsigned long fxcf_lost;      /* triangles a face without storage could not draw */
+unsigned long fxcf_layout;    /* draws dropped: the vertex emit did not carry the cube's
+                               * unit in the slot its TMU reads (fxcf_slot vs tmu_source) */
 
 /* ------------------------------------------------------------------ */
 /* the hidden face textures of each cube                                */
@@ -861,6 +863,30 @@ fxcfRenderStart(GLcontext *ctx)
    fxcf.cube = NULL;           /* until all is in place: its triangles count as lost */
    if (!tc || !tc->data || !fxcf_arrays(VB->Size))
       return;
+   /* The slot the cube's (s_h, t_h, q) go in, from the units the vertex emit
+    * carries - fxdoom3.h fxd3_emit_units, the function fxvb.c
+    * fxChooseVertexState takes them from (a face draw is neither DOT3 state:
+    * every enabled unit) - and cross-checked against the sources that choice
+    * left in tmu_source: a disagreement would put the face's coordinates in
+    * a slot its TMU does not read, so such a draw is lost and counted, never
+    * drawn from the wrong coordinates. */
+   {
+      const GLuint units = fxd3_emit_units(ctx->Texture._EnabledUnits,
+                                           fxMesa->d3state == FXD3S_DOT3,
+                                           fxMesa->d3state == FXD3S_DOT3V);
+      const int slot = fxcf_slot(units, (int) unit);
+
+      if (slot < 0 || fxMesa->tmu_source[slot] != unit) {
+         fxcf_layout++;
+         if (fxcf_layout <= 4)
+            rgl_log_x("cubeface: unit %u's coordinates are not in the slot its TMU reads "
+                      "(units 0x%x, tmu_source %u/%u) - the draw is dropped",
+                      unit, units, fxMesa->tmu_source[0], fxMesa->tmu_source[1]);
+         return;
+      }
+      fxcf.slot = (GLuint) slot;
+      fxcf.single = fxcf_single(units, (int) unit) ? GL_TRUE : GL_FALSE;
+   }
    fxcf.cube = fxcf_find(ctx->Texture.Unit[unit]._Current, GL_FALSE);
    if (!fxcf.cube)
       return;
@@ -876,8 +902,6 @@ fxcfRenderStart(GLcontext *ctx)
    }
    fxcf.k = m > 0.0f ? 1.0f / m : 1.0f;
    fxcf.unit = unit;
-   fxcf.slot = fxMesa->tmu_source[0] == unit ? 0 : 1;
-   fxcf.single = !(ctx->Texture._EnabledUnits & (1u << (1 - unit)));
    fxcf.ptex = (fxMesa->SetupIndex & SETUP_PTEX) != 0;
    {
       const GLboolean wrgb = ctx->Color.ColorMask[RCOMP] || ctx->Color.ColorMask[GCOMP]

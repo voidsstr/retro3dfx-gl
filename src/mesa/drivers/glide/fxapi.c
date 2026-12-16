@@ -1341,14 +1341,16 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "palette (no usable light), %lu dropped by RETROGL_DOT3=skip, %lu dropped "
               "(normal map not paletted: set image_useNormalCompression 1), %lu drawn with the "
               "per-vertex term alone (an unpaletted normal map, vertex mode); cube faces stored "
-              "%lu (%lu too large, dimensions only), cube objects classified %lu "
-              "normalisation / %lu one colour / %lu per-vertex lookup, %lu cube draw(s) "
-              "dropped; two-sided "
+              "%lu (%lu too large, dimensions only; %lu given no texels, zeroed for their "
+              "sub-images), cube objects classified %lu "
+              "normalisation / %lu one colour / %lu per-vertex lookup, %lu cube object(s) "
+              "freed, %lu cube draw(s) dropped; %lu DOT3-state change(s) raised the texture "
+              "setup themselves; two-sided "
               "stencil draws %lu walked twice over one transform, %lu state(s) sent to "
               "software; constant polygon offsets in hardware: %lu state(s)",
               fxd3_draws, fxd3_pals, fxd3_noL, fxd3_skipped, fxd3_nopal, fxd3_vonly,
-              fxcm_faces, fxcm_big, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
-              fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
+              fxcm_faces, fxcm_big, fxcm_nulls, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
+              fxcm_freed, fxcm_skipped, fxd3_resetups, fxs2_draws, fxs2_soft, fxzb_states);
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): what the face binner
     * drew, and every draw or primitive it did not */
    if (fxem_scope && fxcm_mode_cur == FXCM_FACE)
@@ -1358,11 +1360,12 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "switch(es), %lu split batch(es) drawn LEQUAL %d steps nearer under GL_EQUAL; %lu "
               "face level(s) stored as hidden 2D textures, %lu left stale; dropped: %lu draw(s) "
               "whose faces were not all stored, %lu flat/two-side-lit/offset/unfilled/stippled, "
-              "%lu needing software for another reason, %lu point/line(s), %lu triangle(s) "
-              "without a face texture",
+              "%lu needing software for another reason, %lu whose vertex layout did not "
+              "carry the cube's unit where its TMU reads it, %lu point/line(s), %lu "
+              "triangle(s) without a face texture",
               fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces, fxcf_switches,
               fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_levels, fxcf_stale, fxcf_notready,
-              fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost);
+              fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_prims, fxcf_lost);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

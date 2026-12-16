@@ -1655,7 +1655,7 @@ fxDDFinish(GLcontext * ctx)
  * update (.124, 2026-10-02). GL_VERSION keeps Mesa's own answer first
  * ("1.2 Mesa 6.2.2"), so a game that parses the leading major.minor reads
  * what it always read. The build script refreshes the tag in this one line. */
-static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.93]";
+static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.94]";
 
 /* KW: Put the word Mesa in the render string because quakeworld
  * checks for this rather than doing a glGet(GL_MAX_TEXTURE_SIZE).
@@ -2333,7 +2333,12 @@ fx_check_IsInHardware(GLcontext * ctx)
 	      ctx->Texture.Unit[0].EnvColor[3] != 1)) {
 	    return FX_FALLBACK_TEXTURE_ENV;
 	 }
-	 if (ctx->Texture.Unit[0]._Current->Image[0][0]->Border > 0)
+	 /* [retro3dfx 0.1.94] the BASE level's border: the one image Mesa's
+	  * completeness test guarantees before it sets _ReallyEnabled. Level 0
+	  * is NULL for a texture whose levels start above it (BaseLevel >= 1) -
+	  * since 0.1.93 a cube can reach here (a DOT3 draw's unit 1, a face
+	  * draw's cube unit), and reading level 0 crashed (the 0.1.93 audit). */
+	 if (ctx->Texture.Unit[0]._Current->Image[0][ctx->Texture.Unit[0]._Current->BaseLevel]->Border > 0)
 	    return FX_FALLBACK_TEXTURE_BORDER;
       }
 
@@ -2341,7 +2346,7 @@ fx_check_IsInHardware(GLcontext * ctx)
          if (fxMesa->type < GR_SSTTYPE_Voodoo2)
 	 if (ctx->Texture.Unit[1].EnvMode == GL_BLEND)
 	    return FX_FALLBACK_TEXTURE_ENV;
-	 if (ctx->Texture.Unit[1]._Current->Image[0][0]->Border > 0)
+	 if (ctx->Texture.Unit[1]._Current->Image[0][ctx->Texture.Unit[1]._Current->BaseLevel]->Border > 0)
 	    return FX_FALLBACK_TEXTURE_BORDER;
       }
 
