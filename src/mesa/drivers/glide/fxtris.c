@@ -1451,6 +1451,30 @@ static void fxRunPipeline( GLcontext *ctx )
    if (new_gl_state & _FX_NEW_IS_IN_HARDWARE)
       fxCheckIsInHardware(ctx);
 
+   /* [retro3dfx 0.1.93] fxdoom3.h: a draw the card cannot do with a cube map
+    * or DOT3 - or one RETROGL_DOT3=skip drops - ends here, before T&L, so it
+    * costs no transform either (the vertices are simply not drawn).
+    * [0.1.94] Decided right after the classification (fx_check_IsInHardware
+    * sets d3state), BEFORE fxSetupFXUnits: until then a dropped draw still
+    * had its texture units set up - its normal map downloaded when it was not
+    * resident and stamped as just used, which ranks it above the textures
+    * that ARE drawn when the texture manager evicts - and its combine, blend
+    * and render state chosen and sent (0.1.93 audit). fxMesa->new_gl_state
+    * and new_state are left as they are, so the next draw that is drawn sets
+    * all of it up from the state it is drawn with; a clear, bitmap or pixel
+    * path calls fxSetupFXUnits itself. */
+   if (fxMesa->d3state == FXD3S_SKIP && !fxMesa->fallback) {
+      if (fxMesa->d3why == 1)
+         fxd3_skipped++;
+      else if (fxMesa->d3why == 2)
+         fxd3_nopal++;
+      else if (fxMesa->d3why == 4)
+         fxd3_unserved++;   /* [0.1.94] fxdoom3.h fxd3_state_served */
+      else
+         fxcm_skipped++;
+      return;
+   }
+
    if (fxMesa->new_state)
       fxSetupFXUnits(ctx);
 
@@ -1483,20 +1507,6 @@ static void fxRunPipeline( GLcontext *ctx )
 
    fxMesa->new_gl_state = 0;
 
-   /* [retro3dfx 0.1.93] fxdoom3.h: a draw the card cannot do with a cube map
-    * or DOT3 - or one RETROGL_DOT3=skip drops - ends here, before T&L, so it
-    * costs no transform either (the vertices are simply not drawn). */
-   if (fxMesa->d3state == FXD3S_SKIP && !fxMesa->fallback) {
-      if (fxMesa->d3why == 1)
-         fxd3_skipped++;
-      else if (fxMesa->d3why == 2)
-         fxd3_nopal++;
-      else if (fxMesa->d3why == 4)
-         fxd3_unserved++;   /* [0.1.94] fxdoom3.h fxd3_state_served */
-      else
-         fxcm_skipped++;
-      return;
-   }
 
    /* [retro3dfx] FX_PROFILE=1: the multitexture cost is flat against
     * resolution and is NOT per-surface state (only 2 setup calls/frame), so

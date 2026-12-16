@@ -44,6 +44,7 @@
 #include "fxdrv.h"
 #include "fxrlog.h"   /* [retro3dfx] C:\retrogl.log context-creation tracer */
 #include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
+#include "tnl/t_context.h" /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: TNLcontext reuse_n, t_reuse.h */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -934,6 +935,25 @@ fxMesaCreateContext(GLuint win,
                          : "Glide did not report its depth (grGet GR_BITS_DEPTH failed)",
                (int) depthSize);
  }
+ /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: the value, and whether
+  * this process keys draws ("doom3": only in RETROGL_EMULATE's scope) */
+ {
+    extern int tnl_reuse_mode;
+    rgl_log("tnl reuse: RETROGL_TNL_REUSE=%s%s - %s: %s (tnl/t_reuse.h)",
+            fxtnlr_cfg == TNLR_ON ? "1" : fxtnlr_cfg == TNLR_DOOM3 ? "doom3" : "0",
+            fxtnlr_known ? "" : " [unknown value: the default (0) applies]",
+            tnl_reuse_mode > 0
+            ? (fxtnlr_cfg == TNLR_DOOM3 ? "on (this process is in RETROGL_EMULATE's scope)"
+                                        : "on in every process")
+            : (fxtnlr_cfg == TNLR_DOOM3 ? "off (this process is not in RETROGL_EMULATE's scope)"
+                                        : "off"),
+            tnl_reuse_mode > 0
+            ? "a draw that transforms the same buffer-object vertices with the same "
+              "transform, clip planes and viewport as the draw before it reuses that "
+              "draw's clip coordinates, projected coordinates and clip codes (exact: "
+              "the same bits); everything after the transform runs as before"
+            : "every draw transforms its vertices (0.1.93's path)");
+ }
  /* [retro3dfx 0.1.94] the decision fxForcedLodBias takes, not whether the
   * variable exists: FX_LOD_BIAS unset, "0" or anything atof reads as 0 is no
   * bias of its own (since 0.1.86) and does not win - RETROGL_AA_LOD_BIAS then
@@ -1335,19 +1355,50 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "%lu compressed request(s) FXT1 has no form for (generic alpha/luminance/"
               "intensity, or 1D) stored uncompressed",
               fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept, fxtc_nofxt1);
-   /* [retro3dfx 0.1.93] tnl/t_array_api.c RETROGL_TNL_COMPACT */
+   /* [retro3dfx 0.1.93] tnl/t_array_api.c RETROGL_TNL_COMPACT. [0.1.94] The
+    * counters are 64-bit (the 32-bit index sum wrapped after about an hour of
+    * DOOM 3). This extern is block-scope, so the compiler cannot check it
+    * against the definition: keep the two types the same. Printed as doubles
+    * (exact below 2^53) because the msvcrt of Windows 98 and XP has no %llu. */
    {
       extern int tnl_compact_mode;
-      extern unsigned long tnl_compact_n[5], tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
+      extern unsigned long long tnl_compact_n[5];
+      extern unsigned long long tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
       if (tnl_compact_mode >= 0)
-         rgl_log("tnl compact totals: RETROGL_TNL_COMPACT=%d%s - glDrawElements: %lu on Mesa's "
-                 "own range path, %lu rebased, %lu gathered (%lu chunk(s)), %lu per-index "
-                 "loopback; compacted draws: %lu indices, %lu unique vertices, %lu in their "
+         rgl_log("tnl compact totals: RETROGL_TNL_COMPACT=%d%s - glDrawElements: %.0f on Mesa's "
+                 "own range path, %.0f rebased, %.0f gathered (%.0f chunk(s)), %.0f per-index "
+                 "loopback; compacted draws: %.0f indices, %.0f unique vertices, %.0f in their "
                  "index ranges",
                  tnl_compact_mode, fxtnlc_known ? "" : " [unknown value: on]",
-                 tnl_compact_n[0], tnl_compact_n[1], tnl_compact_n[2],
-                 tnl_compact_n[4], tnl_compact_n[3], tnl_compact_idx, tnl_compact_uniq,
-                 tnl_compact_range);
+                 (double) tnl_compact_n[0], (double) tnl_compact_n[1], (double) tnl_compact_n[2],
+                 (double) tnl_compact_n[4], (double) tnl_compact_n[3], (double) tnl_compact_idx,
+                 (double) tnl_compact_uniq, (double) tnl_compact_range);
+   }
+   /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: THIS context's
+    * counters (TNLcontext reuse_n, 64-bit), before the tnl context goes
+    * (fxDDDestroyFxMesaContext below); a draw keyed but neither reused nor
+    * transformed was dropped before the transform */
+   {
+      extern int tnl_reuse_mode;
+      if (tnl_reuse_mode > 0 && fxMesa->glCtx && TNL_CONTEXT(fxMesa->glCtx)) {
+         const tnlr_u64 *n = TNL_CONTEXT(fxMesa->glCtx)->reuse_n;
+         const int sane = n[TNLR_N_HIT] + n[TNLR_N_MISS] <= n[TNLR_N_ARMED];
+         char d[9][TNLR_DEC_LEN];
+         rgl_log("tnl reuse totals: RETROGL_TNL_REUSE=%s (this context) - %s draw(s) keyed: %s "
+                 "reused the draw before's transformed positions (%s vertices not transformed "
+                 "again), %s transformed (a new key), %s dropped before the transform (the "
+                 "RETROGL_DOT3/CUBEMAP skips)%s; not keyed: %s with positions in client memory, "
+                 "%s other (mapped buffer, vertex program, no position array, size); a "
+                 "1024-slot table of recent keys held %s of the transformed ones (%s "
+                 "vertices) - what a multi-entry cache could add (research r07 T4b)",
+                 fxtnlr_cfg == TNLR_DOOM3 ? "doom3" : "1",
+                 tnlr_u64_dec(d[0], n[TNLR_N_ARMED]), tnlr_u64_dec(d[1], n[TNLR_N_HIT]),
+                 tnlr_u64_dec(d[2], n[TNLR_N_HITVERTS]), tnlr_u64_dec(d[3], n[TNLR_N_MISS]),
+                 tnlr_u64_dec(d[4], sane ? n[TNLR_N_ARMED] - n[TNLR_N_HIT] - n[TNLR_N_MISS] : 0),
+                 sane ? "" : " [COUNTS DISAGREE: more reused + transformed than keyed]",
+                 tnlr_u64_dec(d[5], n[TNLR_N_CLIENT]), tnlr_u64_dec(d[6], n[TNLR_N_OTHER]),
+                 tnlr_u64_dec(d[7], n[TNLR_N_RECENT]), tnlr_u64_dec(d[8], n[TNLR_N_RECENTV]));
+      }
    }
    /* [retro3dfx 0.1.93] fxdoom3.h ([0.1.94] + the audit fixes' counters) */
    if (fxem_scope || fxzb_states || fxzb_inexact)

@@ -77,14 +77,106 @@ static void fallback_drawelements( GLcontext *ctx, GLenum mode, GLsizei count,
 }
 
 
+/* =====================================================================
+ * [retro3dfx 0.1.94] RETROGL_TNL_REUSE (t_reuse.h: the reasoning, the key,
+ * the decisions): the transformed positions of one draw reused by the next
+ * draw that transforms the same vertices the same way - DOOM 3's two or three
+ * light-interaction passes of a surface (research voodoo-cleanroom/docs/
+ * research/doom3-v5/ r07 T4a, r14). Each array path below ARMS the pipeline
+ * run it makes with a key describing its position input (a buffer object's
+ * array, its data generation, the VB's first vertex and count, or a gathered
+ * source-index list) and the transform; the vertex stage (t_vb_vertex.c)
+ * compares it with what its store holds. A locked range (Mesa's own replay),
+ * a vertex program, or positions in client memory are never keyed. Off (the
+ * default) nothing here runs: every call site tests tnl_reuse_mode first.
+ * ===================================================================== */
+int tnl_reuse_mode = -1;                /* set by the driver (fx: RETROGL_TNL_REUSE,
+                                         * read with its other switches at the first
+                                         * board open, t_reuse.h tnlr_active); <= 0 off -
+                                         * a driver that never sets it never gets it.
+                                         * The counters are per context: TNLcontext
+                                         * reuse_n */
+
+/* the FPU controls the transform and the clip test run under: they are inputs */
+static void
+tnlr_fpenv(GLuint *x87, GLuint *sse)
+{
+   *x87 = 0;
+   *sse = 0;
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+   {
+      unsigned short cw = 0;
+      __asm__ __volatile__ ("fnstcw %0" : "=m" (cw));
+      *x87 = cw;
+   }
+#if defined(__SSE__)
+   {
+      unsigned int csr = 0;
+      __asm__ __volatile__ ("stmxcsr %0" : "=m" (csr));
+      *sse = csr;
+   }
+#endif
+#endif
+}
+
+/* Arm the pipeline run this draw is about to make with its key. pos = the
+ * position array as the GL state has it (before a rebase or a gather swapped
+ * it), first = the VB's first vertex in that array, src = the gathered
+ * source-index list (NULL: the VB is the contiguous vertices [first, first +
+ * count)). The VB is bound: tnl->vb.Count is this draw's. */
+static void
+tnlr_arm(GLcontext *ctx, const struct gl_client_array *pos, GLuint first,
+         const GLuint *src)
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct tnlr_pending *p = &tnl->reuse;
+   const struct gl_buffer_object *b;
+   GLuint x87, sse;
+   int why;
+
+   p->armed = 0;
+   if (!pos)
+      return;                     /* a locked range: Mesa's own replay */
+   b = pos->BufferObj;
+   why = tnlr_nokey(tnl_reuse_mode, ctx->Array.LockCount != 0,
+                    ctx->VertexProgram._Enabled, pos->Enabled,
+                    b ? b->Name : 0, b && b->Pointer != NULL,
+                    tnl->vb.Count, tnl->vb.Size);
+   if (why) {
+      tnl->reuse_n[why == TNLR_NOKEY_CLIENT ? TNLR_N_CLIENT : TNLR_N_OTHER]++;
+      return;
+   }
+   tnlr_key_clear(&p->key);
+   tnlr_key_source(&p->key, b, b->Data, b->Name, b->RetroGen, pos->Ptr,
+                   (GLuint) pos->StrideB, (GLuint) pos->Size, pos->Type,
+                   first, tnl->vb.Count, src != NULL);
+   tnlr_fpenv(&x87, &sse);
+   tnlr_key_transform(&p->key, ctx->_ModelProjectMatrix.m,
+                      (GLuint) ctx->_ModelProjectMatrix.type,
+                      ctx->_NeedEyeCoords != 0,
+                      ctx->ModelviewMatrixStack.Top->m,
+                      (GLuint) ctx->ModelviewMatrixStack.Top->type,
+                      tnl->NeedNdcCoords != 0, ctx->Transform.ClipPlanesEnabled,
+                      (const float (*)[4]) ctx->Transform._ClipUserPlane,
+                      ctx->Viewport._WindowMap.m, ctx->RenderMode, x87, sse);
+   p->src = src;
+   p->armed = 1;
+   tnl->reuse_n[TNLR_N_ARMED]++;
+}
+
+
 /* Note this function no longer takes a 'start' value, the range is
  * assumed to start at zero.  The old trick of subtracting 'start'
  * from each index won't work if the indices are not in writeable
  * memory.
+ * [retro3dfx 0.1.94] pos/first/src: what RETROGL_TNL_REUSE keys the run on
+ * (tnlr_arm); pos = NULL for a locked range.
  */
 static void _tnl_draw_range_elements( GLcontext *ctx, GLenum mode,
 				      GLuint max_index,
-				      GLsizei index_count, GLuint *indices )
+				      GLsizei index_count, GLuint *indices,
+				      const struct gl_client_array *pos,
+				      GLuint first, const GLuint *src )
 
 {
    TNLcontext *tnl = TNL_CONTEXT(ctx);
@@ -115,7 +207,11 @@ static void _tnl_draw_range_elements( GLcontext *ctx, GLenum mode,
       /* Note that arrays may have changed before/after execution.
        */
       tnl->pipeline.run_input_changes |= enabledArrays & 0xffff;
+      if (tnl_reuse_mode > 0)
+         tnlr_arm(ctx, pos, first, src);
       tnl->Driver.RunPipeline( ctx );
+      if (tnl_reuse_mode > 0)
+         tnl->reuse.armed = 0;
       tnl->pipeline.run_input_changes |= enabledArrays & 0xffff;
    }
 }
@@ -274,7 +370,11 @@ _tnl_DrawArrays(GLenum mode, GLint start, GLsizei count)
          /* Note that arrays may have changed before/after execution.
           */
 	 tnl->pipeline.run_input_changes |= enabledArrays;
+	 if (tnl_reuse_mode > 0)   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE */
+	    tnlr_arm(ctx, &ctx->Array.Vertex, j - minimum, NULL);
 	 tnl->Driver.RunPipeline( ctx );
+	 if (tnl_reuse_mode > 0)
+	    tnl->reuse.armed = 0;
 	 tnl->pipeline.run_input_changes |= enabledArrays;
       }
    }
@@ -329,7 +429,7 @@ _tnl_DrawRangeElements(GLenum mode,
 	  end < (ctx->Array.LockFirst + ctx->Array.LockCount))
 	 _tnl_draw_range_elements( ctx, mode,
 				   ctx->Array.LockCount,
-				   count, ui_indices );
+				   count, ui_indices, NULL, 0, NULL );
       else {
 	 fallback_drawelements( ctx, mode, count, ui_indices );
       }
@@ -338,7 +438,8 @@ _tnl_DrawRangeElements(GLenum mode,
       /* The arrays aren't locked but we can still fit them inside a
        * single vertexbuffer.
        */
-      _tnl_draw_range_elements( ctx, mode, end + 1, count, ui_indices );
+      _tnl_draw_range_elements( ctx, mode, end + 1, count, ui_indices,
+                                &ctx->Array.Vertex, 0, NULL );
    }
    else {
       /* Range is too big to optimize:
@@ -378,9 +479,13 @@ _tnl_DrawRangeElements(GLenum mode,
 int tnl_compact_mode = -1;      /* set by the driver (fx: RETROGL_TNL_COMPACT, read with
                                  * its other switches at the first board open); 0 off,
                                  * anything else on - a driver that never sets it gets it */
-unsigned long tnl_compact_n[5]; /* draws: 0 Mesa's own range, 1 rebase, 2 gather,
-                                 * 3 loopback (fallback), 4 gather chunks */
-unsigned long tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
+/* [0.1.94] 64-bit: one DOOM 3 demo1 run adds 206 M indices to the index sum,
+ * so a 32-bit sum wrapped after about an hour of play (0.1.93 audit) - and the
+ * totals line (fx: fxapi.c) printed the wrapped value as if it were real. The
+ * sums count only draws this code really drew (rebased or gathered). */
+unsigned long long tnl_compact_n[5]; /* draws: 0 Mesa's own range, 1 rebase, 2 gather,
+                                      * 3 loopback (fallback), 4 gather chunks */
+unsigned long long tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
 
 #define TNLC_NARR (8 + MAX_TEXTURE_COORD_UNITS)
 
@@ -423,6 +528,25 @@ tnlc_arrays(GLcontext *ctx, struct gl_client_array **a)
    return n;
 }
 
+/* [0.1.94] _mesa_realloc (main/imports.c) frees the old block even when its
+ * malloc fails, and returns NULL. The grows below keep their pointer and size
+ * when a grow fails (that draw takes 0.1.92's path), so with _mesa_realloc a
+ * failed grow left a FREED block in use: the next draw that fitted the old
+ * size wrote into it, and the next grow freed it again (0.1.93 audit, major).
+ * They need C realloc's contract instead: on failure the old block is
+ * untouched and still owned. */
+static void *
+tnlc_realloc(void *old, size_t oldsize, size_t newsize)
+{
+   void *p = _mesa_malloc(newsize);
+   if (!p)
+      return NULL;
+   if (old && oldsize)
+      _mesa_memcpy(p, old, oldsize < newsize ? oldsize : newsize);
+   _mesa_free(old);
+   return p;
+}
+
 static GLboolean
 tnlc_grow(GLuint **p, GLuint *size, GLuint need)
 {
@@ -430,7 +554,7 @@ tnlc_grow(GLuint **p, GLuint *size, GLuint need)
       return GL_TRUE;
    need += need / 2 + 64;
    {
-      GLuint *q = (GLuint *) _mesa_realloc(*p, *size * sizeof(GLuint), need * sizeof(GLuint));
+      GLuint *q = (GLuint *) tnlc_realloc(*p, *size * sizeof(GLuint), need * sizeof(GLuint));
       if (!q)
          return GL_FALSE;
       *p = q;
@@ -441,7 +565,9 @@ tnlc_grow(GLuint **p, GLuint *size, GLuint need)
 
 /* stamp[] and map[] grow together; a NEW stamp must be 0 (realloc does not
  * clear) - a garbage stamp equal to the live generation would remap a vertex
- * to a stale index */
+ * to a stale index. If stamp grows and map then fails, both blocks stay live
+ * and mapsize stays the old size: stamp merely has room it does not use, and
+ * the next grow copies mapsize entries and zeroes the rest. */
 static GLboolean
 tnlc_grow_map(GLuint need)
 {
@@ -449,11 +575,11 @@ tnlc_grow_map(GLuint need)
    if (tnlc.mapsize >= need)
       return GL_TRUE;
    n = need + need / 2 + 64;
-   s = (GLuint *) _mesa_realloc(tnlc.stamp, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
+   s = (GLuint *) tnlc_realloc(tnlc.stamp, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
    if (!s)
       return GL_FALSE;
    tnlc.stamp = s;
-   m = (GLuint *) _mesa_realloc(tnlc.map, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
+   m = (GLuint *) tnlc_realloc(tnlc.map, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
    if (!m)
       return GL_FALSE;
    tnlc.map = m;
@@ -463,12 +589,16 @@ tnlc_grow_map(GLuint need)
    return GL_TRUE;
 }
 
+/* [retro3dfx 0.1.94] pos/first/src: the RETROGL_TNL_REUSE key's position
+ * source - the ORIGINAL array (saved[0], before the swap), the rebase's first
+ * vertex, or the gather's source-index list */
 static void
 tnlc_draw(GLcontext *ctx, GLenum mode, GLuint nverts, GLsizei count, GLuint *elts,
-          struct gl_client_array **a, GLuint na, const struct gl_client_array *saved)
+          struct gl_client_array **a, GLuint na, const struct gl_client_array *saved,
+          const struct gl_client_array *pos, GLuint first, const GLuint *src)
 {
    GLuint k;
-   _tnl_draw_range_elements(ctx, mode, nverts, count, elts);
+   _tnl_draw_range_elements(ctx, mode, nverts, count, elts, pos, first, src);
    for (k = 0; k < na; k++)
       *a[k] = saved[k];
 }
@@ -514,7 +644,8 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
    /* Mesa's own zero-based path when it applies and is dense */
    if (maxv < lim && maxv < (GLuint) count && maxv + 1 <= uniq + uniq / 4) {
       tnl_compact_n[0]++;
-      _tnl_draw_range_elements(ctx, mode, maxv + 1, count, (GLuint *) ind);
+      _tnl_draw_range_elements(ctx, mode, maxv + 1, count, (GLuint *) ind,
+                               &ctx->Array.Vertex, 0, NULL);
       return GL_TRUE;
    }
 
@@ -526,10 +657,6 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
    }
    if (!tnlc_grow(&tnlc.elts, &tnlc.eltsize, (GLuint) count))
       return GL_FALSE;
-
-   tnl_compact_idx += (GLuint) count;
-   tnl_compact_uniq += uniq;
-   tnl_compact_range += range;
 
    /* REBASE: dense and small enough - point every array at vertex minv */
    if (range <= lim && range <= uniq + uniq / 4) {
@@ -543,7 +670,10 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          a[k]->BufferObj = ctx->Array.NullBufferObj;
       }
       tnl_compact_n[1]++;
-      tnlc_draw(ctx, mode, range, count, tnlc.elts, a, na, saved);
+      tnl_compact_idx += (GLuint) count;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
+      tnlc_draw(ctx, mode, range, count, tnlc.elts, a, na, saved, &saved[0], minv, NULL);
       return GL_TRUE;
    }
 
@@ -562,7 +692,7 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
             continue;
          esz = a[k]->Size * tnlc_type_size(a[k]->Type);
          if (tnlc.datasize[k] < esz * lim) {
-            GLubyte *q = (GLubyte *) _mesa_realloc(tnlc.data[k], tnlc.datasize[k], esz * lim);
+            GLubyte *q = (GLubyte *) tnlc_realloc(tnlc.data[k], tnlc.datasize[k], esz * lim);
             if (!q)
                return GL_FALSE;
             tnlc.data[k] = q;
@@ -570,6 +700,9 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          }
       }
       tnl_compact_n[2]++;
+      tnl_compact_idx += (GLuint) count;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
       for (first = 0; first < (GLuint) count; first += step) {
          GLuint n = (GLuint) count - first < step ? (GLuint) count - first : step;
          GLuint nv = 0;
@@ -589,21 +722,39 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          }
          for (k = 0; k < na; k++) {
             const GLubyte *base;
+            GLubyte *dst;
             GLuint esz, sb, j;
             if (!a[k]->Enabled)
                continue;
             esz = a[k]->Size * tnlc_type_size(a[k]->Type);
             sb = a[k]->StrideB;
             base = ADD_POINTERS(saved[k].BufferObj->Data, saved[k].Ptr);
-            for (j = 0; j < nv; j++)
-               _mesa_memcpy(tnlc.data[k] + j * esz, base + (GLsizeiptr) tnlc.src[j] * sb, esz);
+            dst = tnlc.data[k];
+            /* [0.1.94] the same bytes, without an out-of-line _mesa_memcpy call
+             * per vertex per array (0.1.93 audit): a constant-size copy is a
+             * few moves. Other sizes keep the call. */
+#define TNLC_GATHER(N) \
+            for (j = 0; j < nv; j++) \
+               __builtin_memcpy(dst + j * (N), base + (GLsizeiptr) tnlc.src[j] * sb, (N))
+            switch (esz) {
+            case 4:  TNLC_GATHER(4);  break;   /* 4ub colour, 1f fog */
+            case 8:  TNLC_GATHER(8);  break;   /* 2f texcoord */
+            case 12: TNLC_GATHER(12); break;   /* 3f position, normal, texcoord */
+            case 16: TNLC_GATHER(16); break;   /* 4f position (shadow volumes), colour */
+            default:
+               for (j = 0; j < nv; j++)
+                  _mesa_memcpy(dst + j * esz, base + (GLsizeiptr) tnlc.src[j] * sb, esz);
+               break;
+            }
+#undef TNLC_GATHER
             a[k]->Ptr = tnlc.data[k];
             a[k]->Stride = esz;
             a[k]->StrideB = esz;
             a[k]->BufferObj = ctx->Array.NullBufferObj;
          }
          tnl_compact_n[4]++;
-         tnlc_draw(ctx, mode, nv, (GLsizei) n, tnlc.elts, a, na, saved);
+         tnlc_draw(ctx, mode, nv, (GLsizei) n, tnlc.elts, a, na, saved, &saved[0], 0,
+                   tnlc.src);
       }
    }
    return GL_TRUE;
@@ -643,7 +794,7 @@ _tnl_DrawElements(GLenum mode, GLsizei count, GLenum type,
       if (ctx->Array.LockFirst == 0)
 	 _tnl_draw_range_elements( ctx, mode,
 				   ctx->Array.LockCount,
-				   count, ui_indices );
+				   count, ui_indices, NULL, 0, NULL );
       else
 	 fallback_drawelements( ctx, mode, count, ui_indices );
    }
@@ -662,7 +813,8 @@ _tnl_DrawElements(GLenum mode, GLsizei count, GLenum type,
 
       if (max_elt < ctx->Const.MaxArrayLockSize && /* can we use it? */
 	  max_elt < (GLuint) count) 	           /* do we want to use it? */
-	 _tnl_draw_range_elements( ctx, mode, max_elt+1, count, ui_indices );
+	 _tnl_draw_range_elements( ctx, mode, max_elt+1, count, ui_indices,
+                                   &ctx->Array.Vertex, 0, NULL );
       else {
          tnl_compact_n[3]++;
 	 fallback_drawelements( ctx, mode, count, ui_indices );

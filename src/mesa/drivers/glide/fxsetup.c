@@ -470,8 +470,18 @@ fxDoom3ReadSwitches(void)
       extern int tnl_compact_mode;
       tnl_compact_mode = fxdm_onoff(getenv("RETROGL_TNL_COMPACT"), &fxtnlc_known);
    }
+   /* [retro3dfx 0.1.94] tnl/t_reuse.h: the transformed positions of one draw
+    * reused by the next draw of the same vertices with the same transform;
+    * "doom3" keys only inside RETROGL_EMULATE's scope (read above) */
+   {
+      extern int tnl_reuse_mode;
+      fxtnlr_cfg = tnlr_mode(getenv("RETROGL_TNL_REUSE"), &fxtnlr_known);
+      tnl_reuse_mode = tnlr_active(fxtnlr_cfg, fxem_scope);
+   }
 }
 int fxtnlc_known = 1;
+int fxtnlr_known = 1;   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE held a known word */
+int fxtnlr_cfg = TNLR_OFF;   /* [retro3dfx 0.1.94] its value (TNLR_*), before the scope */
 
 /* A table type change (DOT3 palette 6666 <-> the real table) changes how
  * Glide reads a P_8 texture, and Glide decides that at grTexSource time
@@ -718,10 +728,12 @@ fxd3PaletteForDraw(GLcontext *ctx)
          GLfloat (*q)[4] = (GLfloat (*)[4]) _mesa_realloc(fxd3_col_data,
                                                           fxd3_col_size * 4 * sizeof(GLfloat),
                                                           want * 4 * sizeof(GLfloat));
-         if (q) {
-            fxd3_col_data = q;
-            fxd3_col_size = want;
-         }
+         /* [0.1.94] _mesa_realloc frees the old block even when it fails, so
+          * the old pointer must not be kept (0.1.93 audit): a NULL leaves the
+          * array empty, the test below skips the per-vertex term for this
+          * draw, and the next DOT3 draw allocates afresh */
+         fxd3_col_data = q;
+         fxd3_col_size = q ? want : 0;
       }
       if (fxd3_col_data && count <= fxd3_col_size) {
          int kind = fxcm_kind(cube);

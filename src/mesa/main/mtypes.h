@@ -1369,6 +1369,10 @@ struct gl_buffer_object {
    GLubyte *Data;            /**< Location of storage either in RAM or VRAM. */
    GLboolean OnCard;         /**< Is buffer in VRAM? (hardware drivers) */
    GLboolean DeletePending;  /**< Deleted by user but RefCount > 0? */
+   unsigned long long RetroGen; /**< [retro3dfx 0.1.94] data generation (retrogen.h): a
+                              *   fresh value from one global 64-bit counter at creation and
+                              *   at every write path (bufferobj.c); tnl/t_reuse.h keys
+                              *   reused positions on it */
 };
 
 

@@ -79,6 +79,8 @@
 #include "math/m_vector.h"
 #include "math/m_xform.h"
 
+#include "t_reuse.h"   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE */
+
 
 #define MAX_PIPELINE_STAGES     30
 
@@ -790,6 +792,14 @@ typedef struct
 
    GLvertexformat exec_vtxfmt;
    GLvertexformat save_vtxfmt;
+
+   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE (t_reuse.h): the key an array draw
+    * arms for the pipeline run it is about to make (t_array_api.c), read by
+    * the vertex stage (t_vb_vertex.c); armed only between the two */
+   struct tnlr_pending reuse;
+   /* ... and this context's counters (TNLR_N_*: 64-bit, zero at creation -
+    * the context is CALLOC'd), logged at its destruction (fx: fxapi.c) */
+   tnlr_u64 reuse_n[TNLR_N_NUM];
 
 } TNLcontext;
 
