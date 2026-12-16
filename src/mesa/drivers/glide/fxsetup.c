@@ -580,6 +580,56 @@ static GLvector4f fxd3_col;
 static GLfloat (*fxd3_col_data)[4];
 static GLuint fxd3_col_size;
 
+/* [r8] What a cube texture is, for the per-vertex term: FXCM_KIND_NORM = DOOM
+ * 3's normalisation cube (Image_init.cpp: 128 + 127 x normalize(dir) per
+ * texel) - its term is max(0, z / |v|), no lookup; FXCM_KIND_CONST = one
+ * colour on every face (DOOM 3's 2x2 ambient cube) - one term for the draw;
+ * FXCM_KIND_ANY = sampled per vertex. Told by sampling four directions, once
+ * per texture object (a 4-entry cache keyed by object and name). The
+ * per-vertex cube lookup was 6 % of the frame at 640x480 (r6, .124). */
+#define FXCM_KIND_ANY   0
+#define FXCM_KIND_NORM  1
+#define FXCM_KIND_CONST 2
+static const struct gl_texture_object *fxcm_kind_obj[4];
+static GLuint fxcm_kind_name[4];
+static GLubyte fxcm_kind_val[4];
+static int fxcm_kind_next;
+
+static int
+fxcm_kind(const struct gl_texture_object *cube)
+{
+   static const float probe[4][3] = { { 1.0f, 0.3f, -0.2f }, { -0.4f, 1.0f, 0.5f },
+                                      { 0.2f, -0.3f, -1.0f }, { 0.7f, 0.7f, 0.1f } };
+   GLubyte got[4][3];
+   int i, k, c, norm = 1, same = 1;
+
+   for (i = 0; i < 4; i++)
+      if (fxcm_kind_obj[i] == cube && fxcm_kind_name[i] == cube->Name)
+         return fxcm_kind_val[i];
+   for (k = 0; k < 4; k++) {
+      float l = (float) sqrt((double) (probe[k][0] * probe[k][0] + probe[k][1] * probe[k][1]
+                                       + probe[k][2] * probe[k][2]));
+      if (!fxcm_sample(cube, probe[k], got[k])) {
+         norm = same = 0;
+         break;
+      }
+      for (c = 0; c < 3; c++) {
+         int want = (int) (128.0f + 127.0f * probe[k][c] / l + 0.5f);
+         int d = (int) got[k][c] - want;
+         if (d < -10 || d > 10)
+            norm = 0;
+         if (got[k][c] != got[0][c])
+            same = 0;
+      }
+   }
+   i = fxcm_kind_next;
+   fxcm_kind_next = (fxcm_kind_next + 1) & 3;
+   fxcm_kind_obj[i] = cube;
+   fxcm_kind_name[i] = cube->Name;
+   fxcm_kind_val[i] = (GLubyte) (norm ? FXCM_KIND_NORM : same ? FXCM_KIND_CONST : FXCM_KIND_ANY);
+   return fxcm_kind_val[i];
+}
+
 void
 fxd3PaletteForDraw(GLcontext *ctx)
 {
@@ -627,15 +677,24 @@ fxd3PaletteForDraw(GLcontext *ctx)
          }
       }
       if (fxd3_col_data && count <= fxd3_col_size) {
+         int kind = fxcm_kind(cube);
+         float konst = fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]);
          for (i = 0; i < count; i++, t += stride) {
-            float v[3];
+            float v[3], a;
             GLubyte lv[3];
             v[0] = t[0];
             v[1] = tc->size > 1 ? t[1] : 0.0f;
             v[2] = tc->size > 2 ? t[2] : 0.0f;
+            if (kind == FXCM_KIND_NORM) {
+               float l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+               a = (v[2] > 0.0f && l2 > 1e-12f) ? v[2] / (float) sqrt((double) l2) : 0.0f;
+            }
+            else if (kind == FXCM_KIND_CONST)
+               a = konst;
+            else
+               a = fxcm_sample(cube, v, lv) ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
             fxd3_col_data[i][0] = fxd3_col_data[i][1] = fxd3_col_data[i][2] = 1.0f;
-            fxd3_col_data[i][3] = fxcm_sample(cube, v, lv)
-                                ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
+            fxd3_col_data[i][3] = a;
          }
          fxd3_col.data = fxd3_col_data;
          fxd3_col.start = (GLfloat *) fxd3_col_data;
