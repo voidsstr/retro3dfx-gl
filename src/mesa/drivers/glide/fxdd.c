@@ -152,7 +152,7 @@ fxDDClearColor(GLcontext * ctx, const GLfloat color[4])
  * does not include windows.h) */
 extern unsigned long rgl_swaps;
 extern int rgl_armed;
-extern void rgl_sync_x(const char *fmt, ...);
+extern void rgl_sync_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern void rgl_maybe_arm_x(const char *why);
 extern int rgl_sync_level_x(void);
 

@@ -469,10 +469,10 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
  * does not include windows.h) */
 extern unsigned long rgl_swaps;
 extern int rgl_armed;
-extern void rgl_sync_x(const char *fmt, ...);
+extern void rgl_sync_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern void rgl_maybe_arm_x(const char *why);
 extern int rgl_sync_level_x(void);
-extern void rgl_log_x(const char *fmt, ...);   /* [retro3dfx 0.1.92] (fxwgl.c) */
+extern void rgl_log_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* [retro3dfx 0.1.92] (fxwgl.c) */
 
 static unsigned long rgl_texdels;
 

@@ -57,7 +57,7 @@
 
 /* [retro3dfx 0.1.79] QUIT-TRACE log (fxwgl.c; this file does not include
  * windows.h) */
-extern void rgl_log_x(const char *fmt, ...);
+extern void rgl_log_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* the totals at context destruction (fxapi.c) */
 unsigned long fxcf_draws;     /* cube draws drawn on the card, face by face */
