@@ -925,6 +925,8 @@ extern int TDFX_DEBUG;
 #define FXD3S_NONE 0
 #define FXD3S_DOT3 1
 #define FXD3S_SKIP 2
+#define FXD3S_DOT3V 3   /* RETROGL_DOT3=vertex on an UNPALETTED normal map: the
+                         * per-vertex term alone, drawn untextured */
 #define FXD3_KEY_VALID 0x1000000u
 extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
 extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
@@ -933,7 +935,7 @@ extern float fxaalb_cur;     /* RETROGL_AA_LOD_BIAS: the bias forced under AA (0
 extern int fxaalb_known;
 extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern int fxtnlc_known;     /* RETROGL_TNL_COMPACT held a known word (tnl_compact_mode) */
-extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL;
+extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
 extern void fxDoom3ReadSwitches(void);

@@ -438,6 +438,7 @@ unsigned long fxd3_pals;     /* DOT3 palettes downloaded (a draw whose light tex
 unsigned long fxd3_nopal;    /* DOT3 draws dropped: unit 0 was not paletted (image_useNormalCompression 0) */
 unsigned long fxd3_skipped;  /* DOT3 draws dropped by RETROGL_DOT3=skip */
 unsigned long fxd3_noL;      /* DOT3 draws that kept the last palette: no usable light vector / cube texel */
+unsigned long fxd3_vonly;    /* DOT3 draws on an unpaletted normal map drawn with the per-vertex term alone */
 unsigned long fxcm_skipped;  /* draws dropped because they sample a cube map another way */
 unsigned long fxcm_faces;    /* cube faces stored (level 0) */
 unsigned long fxcm_big;      /* cube faces larger than FXCM_MAX_STORED, kept as dimensions only */
@@ -594,9 +595,11 @@ fxd3PaletteForDraw(GLcontext *ctx)
    GLuint key;
    int n, stride;
 
-   if (!bump || !bump->DriverData || !cube)
+   if (!bump || !cube)
       return;
-   ti = fxTMGetTexInfo(bump);
+   ti = bump->DriverData ? fxTMGetTexInfo(bump) : NULL;
+   if (!ti && fxMesa->d3state == FXD3S_DOT3)
+      return;
    stride = tc ? (int) (tc->stride / sizeof(GLfloat)) : 0;
    if (!tc || !tc->data
        || !(n = fxd3_mean_dir((const float *) tc->data, (int) VB->Count, stride,
@@ -644,6 +647,10 @@ fxd3PaletteForDraw(GLcontext *ctx)
       }
    }
 
+   if (fxMesa->d3state == FXD3S_DOT3V) {   /* untextured: no palette to set */
+      fxd3_vonly++;
+      return;
+   }
    src = fxd3_src_palette(fxMesa, ti);
    if (fxMesa->d3palInHw && fxMesa->d3palSrc == src
        && fxMesa->d3palKey == (key | FXD3_KEY_VALID))
@@ -2099,8 +2106,12 @@ fxSetupTexture_NoLock(GLcontext * ctx)
    }
 
    if (fxMesa->HaveCmbExt) {
+      /* [retro3dfx 0.1.93] RETROGL_DOT3=vertex on an unpaletted normal map:
+       * untextured, the iterated alpha (the per-vertex term) is the result */
+      if (fxMesa->d3state == FXD3S_DOT3V)
+         fxSetupTextureNoneNapalm_NoLock(ctx);
       /* Texture Combine, Color Combine and Alpha Combine. */
-      if ((ctx->Texture.Unit[0]._ReallyEnabled & (TEXTURE_1D_BIT|TEXTURE_2D_BIT)) &&
+      else if ((ctx->Texture.Unit[0]._ReallyEnabled & (TEXTURE_1D_BIT|TEXTURE_2D_BIT)) &&
           (ctx->Texture.Unit[1]._ReallyEnabled & (TEXTURE_1D_BIT|TEXTURE_2D_BIT)) &&
           fxMesa->haveTwoTMUs) {
          fxSetupTextureDoubleTMUNapalm_NoLock(ctx);

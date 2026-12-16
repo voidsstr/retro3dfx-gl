@@ -679,7 +679,7 @@ void fxCheckTexSizes( GLcontext *ctx )
     * a DOT3 draw's palette (its light texel is known only now, from this
     * draw's texture coordinates), and the first walk of a two-sided stencil
     * draw (fxMultipass_TwoSide runs the second over the same vertices) */
-   if (fxMesa->d3state == FXD3S_DOT3)
+   if (fxMesa->d3state == FXD3S_DOT3 || fxMesa->d3state == FXD3S_DOT3V)
       fxd3PaletteForDraw(ctx);
    if (fxMesa->s2split)
       fxs2Begin(ctx);

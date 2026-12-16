@@ -2134,6 +2134,12 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
       }
       if (img && img->Format == GL_COLOR_INDEX)
          return FXD3S_DOT3;
+      /* an unpaletted normal map (DOOM 3's generated flat one, or every one
+       * under image_useNormalCompression 2): the vertex mode still has the
+       * per-vertex term - exact for a flat map, the lighting without the bump
+       * detail for the rest - so draw that instead of nothing */
+      if (fxd3_mode_cur == FXD3_VERTEX)
+         return FXD3S_DOT3V;
       *why = 2;
       return FXD3S_SKIP;
    }
@@ -2269,7 +2275,7 @@ fx_check_IsInHardware(GLcontext * ctx)
 
    if (fxMesa->haveTwoTMUs) {
       /* [retro3dfx 0.1.93] a DOT3 draw's cube unit is consumed by the palette */
-      if (fxMesa->d3state != FXD3S_DOT3
+      if (fxMesa->d3state != FXD3S_DOT3 && fxMesa->d3state != FXD3S_DOT3V
           && (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT)))
 	 return FX_FALLBACK_TEXTURE_MAP;
 
