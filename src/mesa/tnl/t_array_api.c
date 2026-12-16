@@ -479,9 +479,13 @@ _tnl_DrawRangeElements(GLenum mode,
 int tnl_compact_mode = -1;      /* set by the driver (fx: RETROGL_TNL_COMPACT, read with
                                  * its other switches at the first board open); 0 off,
                                  * anything else on - a driver that never sets it gets it */
-unsigned long tnl_compact_n[5]; /* draws: 0 Mesa's own range, 1 rebase, 2 gather,
-                                 * 3 loopback (fallback), 4 gather chunks */
-unsigned long tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
+/* [0.1.94] 64-bit: one DOOM 3 demo1 run adds 206 M indices to the index sum,
+ * so a 32-bit sum wrapped after about an hour of play (0.1.93 audit) - and the
+ * totals line (fx: fxapi.c) printed the wrapped value as if it were real. The
+ * sums count only draws this code really drew (rebased or gathered). */
+unsigned long long tnl_compact_n[5]; /* draws: 0 Mesa's own range, 1 rebase, 2 gather,
+                                      * 3 loopback (fallback), 4 gather chunks */
+unsigned long long tnl_compact_idx, tnl_compact_uniq, tnl_compact_range;
 
 #define TNLC_NARR (8 + MAX_TEXTURE_COORD_UNITS)
 
@@ -524,6 +528,25 @@ tnlc_arrays(GLcontext *ctx, struct gl_client_array **a)
    return n;
 }
 
+/* [0.1.94] _mesa_realloc (main/imports.c) frees the old block even when its
+ * malloc fails, and returns NULL. The grows below keep their pointer and size
+ * when a grow fails (that draw takes 0.1.92's path), so with _mesa_realloc a
+ * failed grow left a FREED block in use: the next draw that fitted the old
+ * size wrote into it, and the next grow freed it again (0.1.93 audit, major).
+ * They need C realloc's contract instead: on failure the old block is
+ * untouched and still owned. */
+static void *
+tnlc_realloc(void *old, size_t oldsize, size_t newsize)
+{
+   void *p = _mesa_malloc(newsize);
+   if (!p)
+      return NULL;
+   if (old && oldsize)
+      _mesa_memcpy(p, old, oldsize < newsize ? oldsize : newsize);
+   _mesa_free(old);
+   return p;
+}
+
 static GLboolean
 tnlc_grow(GLuint **p, GLuint *size, GLuint need)
 {
@@ -531,7 +554,7 @@ tnlc_grow(GLuint **p, GLuint *size, GLuint need)
       return GL_TRUE;
    need += need / 2 + 64;
    {
-      GLuint *q = (GLuint *) _mesa_realloc(*p, *size * sizeof(GLuint), need * sizeof(GLuint));
+      GLuint *q = (GLuint *) tnlc_realloc(*p, *size * sizeof(GLuint), need * sizeof(GLuint));
       if (!q)
          return GL_FALSE;
       *p = q;
@@ -542,7 +565,9 @@ tnlc_grow(GLuint **p, GLuint *size, GLuint need)
 
 /* stamp[] and map[] grow together; a NEW stamp must be 0 (realloc does not
  * clear) - a garbage stamp equal to the live generation would remap a vertex
- * to a stale index */
+ * to a stale index. If stamp grows and map then fails, both blocks stay live
+ * and mapsize stays the old size: stamp merely has room it does not use, and
+ * the next grow copies mapsize entries and zeroes the rest. */
 static GLboolean
 tnlc_grow_map(GLuint need)
 {
@@ -550,11 +575,11 @@ tnlc_grow_map(GLuint need)
    if (tnlc.mapsize >= need)
       return GL_TRUE;
    n = need + need / 2 + 64;
-   s = (GLuint *) _mesa_realloc(tnlc.stamp, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
+   s = (GLuint *) tnlc_realloc(tnlc.stamp, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
    if (!s)
       return GL_FALSE;
    tnlc.stamp = s;
-   m = (GLuint *) _mesa_realloc(tnlc.map, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
+   m = (GLuint *) tnlc_realloc(tnlc.map, tnlc.mapsize * sizeof(GLuint), n * sizeof(GLuint));
    if (!m)
       return GL_FALSE;
    tnlc.map = m;
@@ -633,10 +658,6 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
    if (!tnlc_grow(&tnlc.elts, &tnlc.eltsize, (GLuint) count))
       return GL_FALSE;
 
-   tnl_compact_idx += (GLuint) count;
-   tnl_compact_uniq += uniq;
-   tnl_compact_range += range;
-
    /* REBASE: dense and small enough - point every array at vertex minv */
    if (range <= lim && range <= uniq + uniq / 4) {
       for (i = 0; i < (GLuint) count; i++)
@@ -649,6 +670,9 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          a[k]->BufferObj = ctx->Array.NullBufferObj;
       }
       tnl_compact_n[1]++;
+      tnl_compact_idx += (GLuint) count;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
       tnlc_draw(ctx, mode, range, count, tnlc.elts, a, na, saved, &saved[0], minv, NULL);
       return GL_TRUE;
    }
@@ -668,7 +692,7 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
             continue;
          esz = a[k]->Size * tnlc_type_size(a[k]->Type);
          if (tnlc.datasize[k] < esz * lim) {
-            GLubyte *q = (GLubyte *) _mesa_realloc(tnlc.data[k], tnlc.datasize[k], esz * lim);
+            GLubyte *q = (GLubyte *) tnlc_realloc(tnlc.data[k], tnlc.datasize[k], esz * lim);
             if (!q)
                return GL_FALSE;
             tnlc.data[k] = q;
@@ -676,6 +700,9 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          }
       }
       tnl_compact_n[2]++;
+      tnl_compact_idx += (GLuint) count;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
       for (first = 0; first < (GLuint) count; first += step) {
          GLuint n = (GLuint) count - first < step ? (GLuint) count - first : step;
          GLuint nv = 0;
@@ -695,14 +722,31 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
          }
          for (k = 0; k < na; k++) {
             const GLubyte *base;
+            GLubyte *dst;
             GLuint esz, sb, j;
             if (!a[k]->Enabled)
                continue;
             esz = a[k]->Size * tnlc_type_size(a[k]->Type);
             sb = a[k]->StrideB;
             base = ADD_POINTERS(saved[k].BufferObj->Data, saved[k].Ptr);
-            for (j = 0; j < nv; j++)
-               _mesa_memcpy(tnlc.data[k] + j * esz, base + (GLsizeiptr) tnlc.src[j] * sb, esz);
+            dst = tnlc.data[k];
+            /* [0.1.94] the same bytes, without an out-of-line _mesa_memcpy call
+             * per vertex per array (0.1.93 audit): a constant-size copy is a
+             * few moves. Other sizes keep the call. */
+#define TNLC_GATHER(N) \
+            for (j = 0; j < nv; j++) \
+               __builtin_memcpy(dst + j * (N), base + (GLsizeiptr) tnlc.src[j] * sb, (N))
+            switch (esz) {
+            case 4:  TNLC_GATHER(4);  break;   /* 4ub colour, 1f fog */
+            case 8:  TNLC_GATHER(8);  break;   /* 2f texcoord */
+            case 12: TNLC_GATHER(12); break;   /* 3f position, normal, texcoord */
+            case 16: TNLC_GATHER(16); break;   /* 4f position (shadow volumes), colour */
+            default:
+               for (j = 0; j < nv; j++)
+                  _mesa_memcpy(dst + j * esz, base + (GLsizeiptr) tnlc.src[j] * sb, esz);
+               break;
+            }
+#undef TNLC_GATHER
             a[k]->Ptr = tnlc.data[k];
             a[k]->Stride = esz;
             a[k]->StrideB = esz;
