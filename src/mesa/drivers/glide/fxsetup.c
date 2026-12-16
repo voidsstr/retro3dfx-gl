@@ -2179,6 +2179,11 @@ fxSetupTexture_NoLock(GLcontext * ctx)
       fprintf(stderr, "fxSetupTexture_NoLock(...)\n");
    }
 
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw sets each face up
+    * itself, before that face's triangles (fxcube.c, fxSetupTextureFace) */
+   if (fxMesa->d3state == FXD3S_CUBE && !fxMesa->cfFaceSetup)
+      return;
+
    if (fxMesa->HaveCmbExt) {
       /* [retro3dfx 0.1.93] RETROGL_DOT3=vertex on an unpaletted normal map:
        * untextured, the iterated alpha (the per-vertex term) is the result */
@@ -2216,6 +2221,30 @@ fxSetupTexture_NoLock(GLcontext * ctx)
          fxSetupTextureNone_NoLock(ctx);
       }
    }
+}
+
+/* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): the texture setup of
+ * one face of a face draw - unit `unit`'s cube replaced, for this one call,
+ * by the hidden 2D texture that holds the face, so the face takes the
+ * ordinary path: validated, downloaded at its first use and evicted like any
+ * texture later, combined by the unit's own environment */
+void
+fxSetupTextureFace(GLcontext * ctx, GLuint unit, struct gl_texture_object *face)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct gl_texture_unit *u = &ctx->Texture.Unit[unit];
+   struct gl_texture_object *cur = u->_Current;
+   GLuint enabled = u->_ReallyEnabled;
+
+   u->_Current = face;
+   u->_ReallyEnabled = TEXTURE_2D_BIT;
+   fxMesa->cfFaceSetup = GL_TRUE;
+   BEGIN_BOARD_LOCK();
+   fxSetupTexture_NoLock(ctx);
+   END_BOARD_LOCK();
+   fxMesa->cfFaceSetup = GL_FALSE;
+   u->_Current = cur;
+   u->_ReallyEnabled = enabled;
 }
 
 void

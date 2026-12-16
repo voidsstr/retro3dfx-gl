@@ -44,6 +44,7 @@
 #include "fxdrv.h"
 #include "fxrlog.h"   /* [retro3dfx] C:\retrogl.log context-creation tracer */
 #include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
+#include "fxcube.h"   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (FXCF_SPLIT_BIAS) */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -913,7 +914,7 @@ fxMesaCreateContext(GLuint win,
          fxd3_mode_cur == FXD3_SKIP ? "skip" : fxd3_mode_cur == FXD3_OFF ? "0"
          : fxd3_mode_cur == FXD3_DRAW ? "draw" : "vertex",
          fxd3_known ? "" : " [unknown: vertex]",
-         fxcm_mode_cur == FXCM_OFF ? "0" : "skip",
+         fxcm_mode_cur == FXCM_OFF ? "0" : fxcm_mode_cur == FXCM_FACE ? "face" : "skip",
          fxcm_known ? "" : " [unknown: skip]",
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
@@ -926,7 +927,7 @@ fxMesaCreateContext(GLuint win,
          : "no bias forced");
  {
     int ci;
-    char caps[1024];
+    char caps[2048];   /* [0.1.94] 1024 cut the 0.1.93 table short (1,257 bytes) */
     size_t used = 0;
     caps[0] = '\0';
     for (ci = 0; rgl_caps[ci]; ci++) {
@@ -1348,6 +1349,20 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxd3_draws, fxd3_pals, fxd3_noL, fxd3_skipped, fxd3_nopal, fxd3_vonly,
               fxcm_faces, fxcm_big, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
               fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): what the face binner
+    * drew, and every draw or primitive it did not */
+   if (fxem_scope && fxcm_mode_cur == FXCM_FACE)
+      rgl_log("cubeface totals: RETROGL_CUBEMAP=face - %lu cube draw(s) drawn on the card face "
+              "by face (%lu in submission order: a blend whose order matters), %lu triangle(s), "
+              "%lu of them split along the face boundaries into %lu piece(s), %lu face texture "
+              "switch(es), %lu split batch(es) drawn LEQUAL %d steps nearer under GL_EQUAL; %lu "
+              "face level(s) stored as hidden 2D textures, %lu left stale; dropped: %lu draw(s) "
+              "whose faces were not all stored, %lu flat/two-side-lit/offset/unfilled/stippled, "
+              "%lu needing software for another reason, %lu point/line(s), %lu triangle(s) "
+              "without a face texture",
+              fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces, fxcf_switches,
+              fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_levels, fxcf_stale, fxcf_notready,
+              fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

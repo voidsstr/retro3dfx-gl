@@ -491,6 +491,11 @@ fxDDTexDel(GLcontext * ctx, struct gl_texture_object *tObj)
    if (fxst_eager > 0)
       fxTMEagerForget(tObj);
 
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a cube's hidden face textures
+    * go with it (fxcube.c) */
+   if (fxcm_mode_cur == FXCM_FACE && tObj->Target == GL_TEXTURE_CUBE_MAP_ARB)
+      fxcfCubeDeleted(ctx, tObj);
+
    if (!ti)
       return;
 
@@ -1811,6 +1816,11 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    if (fxcm_is_face(target)) {
       fxcmStoreFace(ctx, level, width, height, format, type, pixels, packing,
                     texObj, texImage);
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: and into the face's hidden 2D
+       * texture, which a face draw samples (fxcube.c) */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfTexImage(ctx, texObj, target, level, internalFormat, width, height,
+                      border, format, type, pixels, packing);
       return;
    }
 
@@ -2063,6 +2073,10 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
          fxcm_store(ctx, texImage, xoffset, yoffset, width, height,
                     format, type, pixels, packing);
       }
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: and the hidden face texture */
+      if (fxcm_mode_cur == FXCM_FACE && pixels)
+         fxcfTexSubImage(ctx, texObj, target, level, xoffset, yoffset, width,
+                         height, format, type, pixels, packing);
       return;
    }
 
@@ -2206,6 +2220,11 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
    if (fxcm_is_face(target)) {
       fxcmStoreFace(ctx, level, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
                     NULL, NULL, texObj, texImage);
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the compressed level into the
+       * face's hidden 2D texture, as it came (fxcube.c) */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfCompressedTexImage(ctx, texObj, target, level, internalFormat,
+                                width, height, border, imageSize, data);
       return;
    }
 
@@ -2348,8 +2367,13 @@ fxDDCompressedTexSubImage2D( GLcontext *ctx, GLenum target,
        fprintf(stderr, "fxDDCompressedTexSubImage2D: id=%d\n", texObj->Name);
    }
 
-   if (fxcm_is_face(target))      /* [retro3dfx 0.1.93] nothing stored to update */
+   if (fxcm_is_face(target)) {    /* [retro3dfx 0.1.93] nothing stored to update */
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face texture
+       * cannot follow - its face draws drop until the level comes again */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfCompressedTexSubImage(ctx, texObj, target, level);
       return;
+   }
 
    ti = fxTMGetTexInfo(texObj);
    assert(ti);

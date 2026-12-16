@@ -1336,6 +1336,21 @@ void fxDDChooseRenderState(GLcontext *ctx)
       fxSetupZBias(ctx, zb, (FxI32) zlevel);
    }
 
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): every triangle of a
+    * face draw - unclipped, quad or frustum-clipped - goes through tnl's
+    * generic tables to the face binner, which draws them per face at the
+    * render finish. One it cannot take (flat shading, two-sided lighting, an
+    * offset the chip's depth bias did not take, unfilled, stippled or smooth
+    * polygons) is dropped before T&L (fxRunPipeline, counted). */
+   if (fxMesa->d3state == FXD3S_CUBE) {
+      fxMesa->cfRasterOK = !(flags & (TRI_FALLBACK | ANY_RASTER_FLAGS));
+      if (fxMesa->cfRasterOK) {
+         fxcfInstallRender(ctx);
+         fxMesa->render_index = FX_CUBE_BIT;
+         return;
+      }
+   }
+
    if (flags & (ANY_FALLBACK_FLAGS|ANY_RASTER_FLAGS)) {
       if (flags & ANY_RASTER_FLAGS) {
 	 if (flags & DD_TRI_LIGHT_TWOSIDE)    index |= FX_TWOSIDE_BIT;
@@ -1479,8 +1494,18 @@ static void fxRunPipeline( GLcontext *ctx )
          fxd3_skipped++;
       else if (fxMesa->d3why == 2)
          fxd3_nopal++;
+      else if (fxMesa->d3why == FXD3_WHY_CF_NOTREADY)   /* [0.1.94] */
+         fxcf_notready++;
+      else if (fxMesa->d3why == FXD3_WHY_CF_SOFT)
+         fxcf_soft++;
       else
          fxcm_skipped++;
+      return;
+   }
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw the binner cannot
+    * take (fxDDChooseRenderState) ends here as well */
+   if (fxMesa->d3state == FXD3S_CUBE && !fxMesa->fallback && !fxMesa->cfRasterOK) {
+      fxcf_noraster++;
       return;
    }
 
@@ -1544,6 +1569,9 @@ static void fxRenderFinish( GLcontext *ctx )
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the binned faces (fxcube.c) */
+   if (fxMesa->render_index & FX_CUBE_BIT)
+      fxcfRenderFinish( ctx );
    if (fxMesa->render_index & FX_FALLBACK_BIT)
       _swrast_flush( ctx );
 }
@@ -1585,7 +1613,17 @@ void fxCheckIsInHardware( GLcontext *ctx )
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    GLuint oldfallback = fxMesa->fallback;
-   GLuint newfallback = fxMesa->fallback = fx_check_IsInHardware( ctx );
+   GLuint newfallback = fx_check_IsInHardware( ctx );
+
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw that needs software
+    * for another reason is dropped before T&L instead - swrast would sample a
+    * cube whose levels live in the hidden face textures (fxcube.c) */
+   if (newfallback && fxMesa->d3state == FXD3S_CUBE) {
+      fxMesa->d3state = FXD3S_SKIP;
+      fxMesa->d3why = FXD3_WHY_CF_SOFT;
+      newfallback = 0;
+   }
+   fxMesa->fallback = newfallback;
 
    if (newfallback) {
       if (oldfallback == 0) {
