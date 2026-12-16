@@ -1011,10 +1011,11 @@ extern void fxShadowInvalidateTexSource(void);
 extern unsigned long fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces;
 extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_levels, fxcf_stale;
 extern unsigned long fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost;
-extern unsigned long fxcf_layout, fxcf_paletted;
+extern unsigned long fxcf_layout, fxcf_paletted, fxcf_early;
 extern GLboolean fxcfReady(GLcontext *ctx, GLuint unit);
 extern void fxcfInstallRender(GLcontext *ctx);
 extern void fxcfRenderStart(GLcontext *ctx);
+extern void fxcfLeaveTriangles(GLcontext *ctx);   /* [0.1.94 review] fxtris.c fxRasterPrimitive */
 extern void fxcfRenderFinish(GLcontext *ctx);
 extern void fxcfTexImage(GLcontext *ctx, struct gl_texture_object *cube, GLenum target,
                          GLint level, GLint internalFormat, GLint width, GLint height,

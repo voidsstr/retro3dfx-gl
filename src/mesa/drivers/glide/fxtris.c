@@ -1566,6 +1566,14 @@ static void fxRasterPrimitive( GLcontext *ctx, GLenum prim )
 {
    fxMesaContext fxMesa = FX_CONTEXT( ctx );
 
+   /* [retro3dfx 0.1.94 review] RETROGL_CUBEMAP=face: the face binner holds
+    * triangles it draws later; when the draw goes on to points or lines they
+    * are drawn now, under the triangles' cull mode and depth bias, before the
+    * calls below program the new primitive's (fxcube.c fxcfLeaveTriangles) */
+   if ((fxMesa->render_index & FX_CUBE_BIT)
+       && fxMesa->raster_primitive == GL_TRIANGLES && prim != GL_TRIANGLES)
+      fxcfLeaveTriangles( ctx );
+
    fxMesa->raster_primitive = prim;
 
    fxSetupCull(ctx);

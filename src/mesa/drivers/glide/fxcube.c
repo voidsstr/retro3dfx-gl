@@ -78,6 +78,9 @@ unsigned long fxcf_layout;    /* draws dropped: the vertex emit did not carry th
                                * unit in the slot its TMU reads (fxcf_slot vs tmu_source) */
 unsigned long fxcf_paletted;  /* draws dropped: a paletted cube with the shared palette off
                                * (fxcube.h fxcf_palette_ok) */
+unsigned long fxcf_early;     /* [0.1.94 review] bins drawn before the render finish because
+                               * the draw went on from triangles to points or lines
+                               * (fxcfLeaveTriangles) */
 
 /* ------------------------------------------------------------------ */
 /* the hidden face textures of each cube                                */
@@ -936,6 +939,57 @@ fxcfRenderStart(GLcontext *ctx)
       fxcf_ordered++;
 }
 
+/* Draw every bin now - the current run in submission order, else face by
+ * face - and take back a split piece's relax (fxcf_depth_restore). Returns
+ * how many bins held triangles. The bins hold TRIANGLES only, so they must be
+ * drawn while the triangles' raster state is on the chip: fxSetupCull culls
+ * only GL_TRIANGLES and fxSetupZBias gives points and lines no bias (0.1.94
+ * auditfix), both reprogrammed by fxtris.c fxRasterPrimitive at every raster
+ * primitive change. */
+static GLuint
+fxcf_flush_bins(GLcontext *ctx)
+{
+   GLuint drawn = 0;
+   int k;
+
+   if (!fxcf.cube)
+      return 0;
+   if (fxcf.ordered) {
+      if (fxcf.runKey >= 0 && fxcf_bin_n[fxcf.runKey]) {
+         fxcf_flush(ctx, fxcf.runKey);
+         drawn++;
+      }
+      fxcf.runKey = -1;
+   }
+   else
+      for (k = 0; k < FXCF_KEYS; k++)
+         if (fxcf_bin_n[k]) {
+            fxcf_flush(ctx, k);
+            drawn++;
+         }
+   if (fxcf.relaxed)
+      fxcf_depth_restore(FX_CONTEXT(ctx));
+   return drawn;
+}
+
+/* [retro3dfx 0.1.94 review] fxtris.c fxRasterPrimitive: a face draw's raster
+ * primitive leaves GL_TRIANGLES - a vertex buffer holding [GL_TRIANGLES,
+ * GL_LINES], immediate-mode glBegin/glEnd pairs batched into one buffer, a
+ * display list. The bins are drawn HERE, while the triangles' cull mode and
+ * depth bias are still on the chip, and a split piece's relax (LEQUAL, the
+ * bias FXCF_SPLIT_BIAS nearer) is taken back before anything changes the bias
+ * under it. 0.1.94 as integrated drew them at the render finish under the
+ * buffer's LAST primitive's state - points/lines: no culling and no bias, so
+ * back faces drawn and a constant polygon offset lost; and the GL_EQUAL split
+ * pieces after a line were drawn LEQUAL without the -16. (The points and lines
+ * themselves are dropped: fxcf_points / fxcf_line.) */
+void
+fxcfLeaveTriangles(GLcontext *ctx)
+{
+   if (fxcf_flush_bins(ctx))
+      fxcf_early++;
+}
+
 /* fxtris.c fxRenderFinish: the bins, face by face, then the chip's state as
  * the next draw expects it */
 void
@@ -945,18 +999,7 @@ fxcfRenderFinish(GLcontext *ctx)
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    int k;
 
-   if (fxcf.cube) {
-      if (fxcf.ordered) {
-         if (fxcf.runKey >= 0)
-            fxcf_flush(ctx, fxcf.runKey);
-      }
-      else
-         for (k = 0; k < FXCF_KEYS; k++)
-            if (fxcf_bin_n[k])
-               fxcf_flush(ctx, k);
-      if (fxcf.relaxed)
-         fxcf_depth_restore(fxMesa);
-   }
+   fxcf_flush_bins(ctx);
    for (k = 0; k < FXCF_KEYS; k++)
       fxcf_bin_n[k] = 0;
    if (tnl->Driver.Render.Interp == fxcf_interp)
