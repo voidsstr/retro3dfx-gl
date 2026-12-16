@@ -44,7 +44,7 @@
 #include "fxdrv.h"
 #include "fxrlog.h"   /* [retro3dfx] C:\retrogl.log context-creation tracer */
 #include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
-#include "tnl/t_reuse.h" /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE counters (TNLR_N_*) */
+#include "tnl/t_context.h" /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: TNLcontext reuse_n, t_reuse.h */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -919,12 +919,18 @@ fxMesaCreateContext(GLuint win,
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
- /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE */
+ /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: the value, and whether
+  * this process keys draws ("doom3": only in RETROGL_EMULATE's scope) */
  {
     extern int tnl_reuse_mode;
-    rgl_log("tnl reuse: RETROGL_TNL_REUSE=%d%s - %s (tnl/t_reuse.h)",
-            tnl_reuse_mode > 0,
+    rgl_log("tnl reuse: RETROGL_TNL_REUSE=%s%s - %s: %s (tnl/t_reuse.h)",
+            fxtnlr_cfg == TNLR_ON ? "1" : fxtnlr_cfg == TNLR_DOOM3 ? "doom3" : "0",
             fxtnlr_known ? "" : " [unknown value: the default (0) applies]",
+            tnl_reuse_mode > 0
+            ? (fxtnlr_cfg == TNLR_DOOM3 ? "on (this process is in RETROGL_EMULATE's scope)"
+                                        : "on in every process")
+            : (fxtnlr_cfg == TNLR_DOOM3 ? "off (this process is not in RETROGL_EMULATE's scope)"
+                                        : "off"),
             tnl_reuse_mode > 0
             ? "a draw that transforms the same buffer-object vertices with the same "
               "transform, clip planes and viewport as the draw before it reuses that "
@@ -1357,22 +1363,31 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  tnl_compact_n[4], tnl_compact_n[3], tnl_compact_idx, tnl_compact_uniq,
                  tnl_compact_range);
    }
-   /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE */
+   /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: THIS context's
+    * counters (TNLcontext reuse_n, 64-bit), before the tnl context goes
+    * (fxDDDestroyFxMesaContext below); a draw keyed but neither reused nor
+    * transformed was dropped before the transform */
    {
       extern int tnl_reuse_mode;
-      extern unsigned long tnl_reuse_n[TNLR_N_NUM];
-      if (tnl_reuse_mode > 0)
-         rgl_log("tnl reuse totals: RETROGL_TNL_REUSE=1 - %lu draw(s) keyed: %lu reused the "
-                 "draw before's transformed positions (%lu vertices not transformed again), "
-                 "%lu transformed (a new key), the rest dropped before the transform (the "
-                 "RETROGL_DOT3/CUBEMAP skips); not keyed: %lu with positions in client memory, "
-                 "%lu other (mapped buffer, vertex program, no position array, size); a "
-                 "1024-slot table of recent keys held %lu of the transformed ones (%lu "
+      if (tnl_reuse_mode > 0 && fxMesa->glCtx && TNL_CONTEXT(fxMesa->glCtx)) {
+         const tnlr_u64 *n = TNL_CONTEXT(fxMesa->glCtx)->reuse_n;
+         const int sane = n[TNLR_N_HIT] + n[TNLR_N_MISS] <= n[TNLR_N_ARMED];
+         char d[9][TNLR_DEC_LEN];
+         rgl_log("tnl reuse totals: RETROGL_TNL_REUSE=%s (this context) - %s draw(s) keyed: %s "
+                 "reused the draw before's transformed positions (%s vertices not transformed "
+                 "again), %s transformed (a new key), %s dropped before the transform (the "
+                 "RETROGL_DOT3/CUBEMAP skips)%s; not keyed: %s with positions in client memory, "
+                 "%s other (mapped buffer, vertex program, no position array, size); a "
+                 "1024-slot table of recent keys held %s of the transformed ones (%s "
                  "vertices) - what a multi-entry cache could add (research r07 T4b)",
-                 tnl_reuse_n[TNLR_N_ARMED], tnl_reuse_n[TNLR_N_HIT],
-                 tnl_reuse_n[TNLR_N_HITVERTS], tnl_reuse_n[TNLR_N_MISS],
-                 tnl_reuse_n[TNLR_N_CLIENT], tnl_reuse_n[TNLR_N_OTHER],
-                 tnl_reuse_n[TNLR_N_RECENT], tnl_reuse_n[TNLR_N_RECENTV]);
+                 fxtnlr_cfg == TNLR_DOOM3 ? "doom3" : "1",
+                 tnlr_u64_dec(d[0], n[TNLR_N_ARMED]), tnlr_u64_dec(d[1], n[TNLR_N_HIT]),
+                 tnlr_u64_dec(d[2], n[TNLR_N_HITVERTS]), tnlr_u64_dec(d[3], n[TNLR_N_MISS]),
+                 tnlr_u64_dec(d[4], sane ? n[TNLR_N_ARMED] - n[TNLR_N_HIT] - n[TNLR_N_MISS] : 0),
+                 sane ? "" : " [COUNTS DISAGREE: more reused + transformed than keyed]",
+                 tnlr_u64_dec(d[5], n[TNLR_N_CLIENT]), tnlr_u64_dec(d[6], n[TNLR_N_OTHER]),
+                 tnlr_u64_dec(d[7], n[TNLR_N_RECENT]), tnlr_u64_dec(d[8], n[TNLR_N_RECENTV]));
+      }
    }
    /* [retro3dfx 0.1.93] fxdoom3.h */
    if (fxem_scope || fxzb_states)

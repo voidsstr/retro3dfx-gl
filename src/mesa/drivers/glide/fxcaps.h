@@ -72,6 +72,7 @@ static const char *const rgl_caps[] = {
    "RETROGL_DEFAULT:RETROGL_TNL_COMPACT=1",
    /* tnl/t_reuse.h (0.1.94) */
    "RETROGL_CAP:RETROGL_TNL_REUSE=0",
+   "RETROGL_CAP:RETROGL_TNL_REUSE=doom3",
    "RETROGL_CAP:RETROGL_TNL_REUSE=1",
    "RETROGL_DEFAULT:RETROGL_TNL_REUSE=0",
    0

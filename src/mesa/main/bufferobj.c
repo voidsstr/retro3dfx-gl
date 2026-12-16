@@ -36,17 +36,17 @@
 #include "image.h"
 #include "context.h"
 #include "bufferobj.h"
-#include "tnl/t_reuse.h"
+#include "retrogen.h"
 
 
 /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE (tnl/t_reuse.h): every buffer object
- * takes a fresh data generation from this ONE counter when it is created and
- * at every path that can write its data - glBufferData, glBufferSubData,
- * glMapBuffer and glUnmapBuffer (a mapped buffer is never keyed). Reused
- * positions are keyed on (object, generation), so a write, or an object
- * created at the address of a deleted one, can never match an old key. Kept
- * whatever the switch says: one increment per call. */
-static GLuint retro_bufobj_gen;
+ * takes a fresh data generation (retrogen.h) from this ONE counter when it is
+ * created and at every path that can write its data - glBufferData,
+ * glBufferSubData, glMapBuffer and glUnmapBuffer (a mapped buffer is never
+ * keyed). Reused positions are keyed on (object, generation), so a write, or
+ * an object created at the address of a deleted one, can never match an old
+ * key. Kept whatever the switch says: one increment per call. */
+static unsigned long long retro_bufobj_gen;
 
 
 /**
@@ -193,7 +193,7 @@ _mesa_initialize_buffer_object( struct gl_buffer_object *obj,
    obj->Name = name;
    obj->Usage = GL_STATIC_DRAW_ARB;
    obj->Access = GL_READ_WRITE_ARB;
-   obj->RetroGen = tnlr_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
+   obj->RetroGen = retro_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
 }
 
 
@@ -752,7 +752,7 @@ _mesa_BufferDataARB(GLenum target, GLsizeiptrARB size,
 
    /* Give the buffer object to the driver!  <data> may be null! */
    (*ctx->Driver.BufferData)( ctx, target, size, data, usage, bufObj );
-   bufObj->RetroGen = tnlr_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
+   bufObj->RetroGen = retro_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
 }
 
 
@@ -778,7 +778,7 @@ _mesa_BufferSubDataARB(GLenum target, GLintptrARB offset,
 
    ASSERT(ctx->Driver.BufferSubData);
    (*ctx->Driver.BufferSubData)( ctx, target, offset, size, data, bufObj );
-   bufObj->RetroGen = tnlr_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
+   bufObj->RetroGen = retro_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
 }
 
 
@@ -843,7 +843,7 @@ _mesa_MapBufferARB(GLenum target, GLenum access)
    }
 
    bufObj->Access = access;
-   bufObj->RetroGen = tnlr_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
+   bufObj->RetroGen = retro_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
 
    return bufObj->Pointer;
 }
@@ -874,7 +874,7 @@ _mesa_UnmapBufferARB(GLenum target)
 
    bufObj->Access = GL_READ_WRITE_ARB; /* initial value, OK? */
    bufObj->Pointer = NULL;
-   bufObj->RetroGen = tnlr_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
+   bufObj->RetroGen = retro_gen_next(&retro_bufobj_gen);   /* [retro3dfx 0.1.94] */
 
    return status;
 }

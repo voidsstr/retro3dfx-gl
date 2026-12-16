@@ -92,9 +92,10 @@ static void fallback_drawelements( GLcontext *ctx, GLenum mode, GLsizei count,
  * ===================================================================== */
 int tnl_reuse_mode = -1;                /* set by the driver (fx: RETROGL_TNL_REUSE,
                                          * read with its other switches at the first
-                                         * board open); <= 0 off - a driver that never
-                                         * sets it never gets it */
-unsigned long tnl_reuse_n[TNLR_N_NUM];  /* t_reuse.h TNLR_N_*: the totals line */
+                                         * board open, t_reuse.h tnlr_active); <= 0 off -
+                                         * a driver that never sets it never gets it.
+                                         * The counters are per context: TNLcontext
+                                         * reuse_n */
 
 /* the FPU controls the transform and the clip test run under: they are inputs */
 static void
@@ -142,7 +143,7 @@ tnlr_arm(GLcontext *ctx, const struct gl_client_array *pos, GLuint first,
                     b ? b->Name : 0, b && b->Pointer != NULL,
                     tnl->vb.Count, tnl->vb.Size);
    if (why) {
-      tnl_reuse_n[why == TNLR_NOKEY_CLIENT ? TNLR_N_CLIENT : TNLR_N_OTHER]++;
+      tnl->reuse_n[why == TNLR_NOKEY_CLIENT ? TNLR_N_CLIENT : TNLR_N_OTHER]++;
       return;
    }
    tnlr_key_clear(&p->key);
@@ -160,7 +161,7 @@ tnlr_arm(GLcontext *ctx, const struct gl_client_array *pos, GLuint first,
                       ctx->Viewport._WindowMap.m, ctx->RenderMode, x87, sse);
    p->src = src;
    p->armed = 1;
-   tnl_reuse_n[TNLR_N_ARMED]++;
+   tnl->reuse_n[TNLR_N_ARMED]++;
 }
 
 

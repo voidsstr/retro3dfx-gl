@@ -67,16 +67,14 @@ struct vertex_stage_data {
    GLvector4f *reuse_clipptr;
    GLvector4f *reuse_ndcptr;
    GLubyte *reuse_codes;
+   /* the recent-key table behind TNLR_N_RECENT (a statistic only: what a
+    * multi-entry cache - r07 T4b - would have served), per context */
+   GLuint reuse_recent[1024];
 };
 
-/* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: t_array_api.c sets the mode and owns
- * the counters (t_reuse.h TNLR_N_*) */
+/* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: t_array_api.c holds the switch; the
+ * counters are this context's (TNLcontext reuse_n, t_reuse.h TNLR_N_*) */
 extern int tnl_reuse_mode;
-extern unsigned long tnl_reuse_n[TNLR_N_NUM];
-
-/* the recent-key table behind TNLR_N_RECENT (a statistic only: what a
- * multi-entry cache - r07 T4b - would have served) */
-static GLuint tnlr_recent[1024];
 
 #define VERTEX_STAGE_DATA(stage) ((struct vertex_stage_data *)stage->privatePtr)
 
@@ -194,12 +192,12 @@ static void tnlr_note_compute( TNLcontext *tnl,
    }
    if (p->armed && store->reuse_codes) {
       GLuint h = tnlr_stat_hash(&p->key, p->src);
-      tnl_reuse_n[TNLR_N_MISS]++;
-      if (tnlr_recent[h & 1023] == h) {
-	 tnl_reuse_n[TNLR_N_RECENT]++;
-	 tnl_reuse_n[TNLR_N_RECENTV] += p->key.count;
+      tnl->reuse_n[TNLR_N_MISS]++;
+      if (store->reuse_recent[h & 1023] == h) {
+	 tnl->reuse_n[TNLR_N_RECENT]++;
+	 tnl->reuse_n[TNLR_N_RECENTV] += p->key.count;
       }
-      tnlr_recent[h & 1023] = h;
+      store->reuse_recent[h & 1023] = h;
       tnlr_record(p, &store->reuse);
    }
    else
@@ -224,8 +222,8 @@ static GLboolean run_vertex_stage( GLcontext *ctx,
        * every later stage and the driver's emit run as they would. */
       if (tnl_reuse_mode > 0) {
 	 if (tnlr_hit(&tnl->reuse, &store->reuse)) {
-	    tnl_reuse_n[TNLR_N_HIT]++;
-	    tnl_reuse_n[TNLR_N_HITVERTS] += VB->Count;
+	    tnl->reuse_n[TNLR_N_HIT]++;
+	    tnl->reuse_n[TNLR_N_HITVERTS] += VB->Count;
 	    return tnlr_replay(ctx, store, VB);
 	 }
 	 tnlr_note_compute(tnl, store);

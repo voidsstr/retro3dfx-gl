@@ -797,6 +797,9 @@ typedef struct
     * arms for the pipeline run it is about to make (t_array_api.c), read by
     * the vertex stage (t_vb_vertex.c); armed only between the two */
    struct tnlr_pending reuse;
+   /* ... and this context's counters (TNLR_N_*: 64-bit, zero at creation -
+    * the context is CALLOC'd), logged at its destruction (fx: fxapi.c) */
+   tnlr_u64 reuse_n[TNLR_N_NUM];
 
 } TNLcontext;
 
