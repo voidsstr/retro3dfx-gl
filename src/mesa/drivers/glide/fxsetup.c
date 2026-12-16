@@ -174,6 +174,7 @@ void fxSetupShadowReset(void)
       fxst_on = fxst_shadow_switch(getenv("RETROGL_EXT_SHADOW"), &fxst_known);
       fxst_eager = fxst_env_is_1("RETROGL_EAGER_TEX");
       fxtc_mode_cur = fxtc_mode(getenv("RETROGL_TEXCOMPRESS"), &fxtc_known);
+      fxDoom3ReadSwitches();   /* [retro3dfx 0.1.93] fxdoom3.h */
    }
    /* a board open / grGlideSetState replaced Glide's state behind us */
    fxst_reset(&fxst);
@@ -418,6 +419,170 @@ fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t va
 #include "swrast.h"
 #include "texstore.h"
 #include "texobj.h"   /* [retro3dfx 0.1.88] _mesa_test_texobj_completeness (eager download) */
+#include "texformat.h" /* [retro3dfx 0.1.93] _mesa_texformat_rgba (cube faces) */
+
+
+/* =====================================================================
+ * [retro3dfx 0.1.93] DOOM 3-class emulation. fxdoom3.h holds the switches,
+ * the decisions and the reasoning; this is the driver side: the switches
+ * (read once, beside the others), the DOT3 palette, and the stencil/cull
+ * state of the two-sided walk.
+ * ===================================================================== */
+int fxem_mode_cur = -1, fxem_known = 1, fxem_exe_d3 = 0, fxem_scope = 0;
+int fxd3_mode_cur = -1, fxd3_known = 1, fxcm_mode_cur = -1, fxcm_known = 1;
+int fxs2_mode_cur = -1, fxs2_known = 1, fxzb_mode_cur = -1, fxzb_known = 1;
+unsigned long fxd3_draws;    /* DOT3 draws drawn with a palette */
+unsigned long fxd3_pals;     /* DOT3 palettes downloaded (a draw whose light texel matched the last one reuses it) */
+unsigned long fxd3_nopal;    /* DOT3 draws dropped: unit 0 was not paletted (image_useNormalCompression 0) */
+unsigned long fxd3_skipped;  /* DOT3 draws dropped by RETROGL_DOT3=skip */
+unsigned long fxd3_noL;      /* DOT3 draws that kept the last palette: no usable light vector / cube texel */
+unsigned long fxcm_skipped;  /* draws dropped because they sample a cube map another way */
+unsigned long fxcm_faces;    /* cube faces stored (level 0) */
+unsigned long fxcm_big;      /* cube faces larger than FXCM_MAX_STORED, kept as dimensions only */
+unsigned long fxs2_draws;    /* two-sided stencil draws walked twice over one transform */
+unsigned long fxs2_soft;     /* two-sided stencil states sent to software (not exact as a split) */
+unsigned long fxzb_states;   /* polygon-offset states taken by the hardware depth bias */
+
+void
+fxDoom3ReadSwitches(void)
+{
+   if (fxem_mode_cur >= 0)
+      return;
+   fxem_mode_cur = fxem_mode(getenv("RETROGL_EMULATE"), &fxem_known);
+   fxem_exe_d3 = fxem_exe_is_doom3(fxwgl_exe_path());
+   fxem_scope = fxem_in_scope(fxem_mode_cur, fxem_exe_d3);
+   fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
+   fxcm_mode_cur = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
+   fxs2_mode_cur = fxdm_onoff(getenv("RETROGL_STENCIL2S"), &fxs2_known);
+   fxzb_mode_cur = fxdm_onoff(getenv("RETROGL_ZBIAS"), &fxzb_known);
+}
+
+/* A table type change (DOT3 palette 6666 <-> the real table) changes how
+ * Glide reads a P_8 texture, and Glide decides that at grTexSource time
+ * (gtex.c: P_8 -> P_8_RGBA under a 6666 table) - so the next grTexSource must
+ * not be skipped by the shadow, whose key has no table type. */
+void
+fxShadowInvalidateTexSource(void)
+{
+   fxShadow.sh_src[0].addr = 0xffffffffu;
+   fxShadow.sh_src[1].addr = 0xffffffffu;
+}
+
+/* the cube texel at direction d, level BaseLevel, nearest - the faces are
+ * stored RGBA8 by fxddtex.c fxcmStoreFace. 0 = no data for that face. */
+static int
+fxcm_sample(const struct gl_texture_object *tObj, const float d[3], GLubyte rgb[3])
+{
+   int face, x, y;
+   float s, t;
+   const struct gl_texture_image *img;
+   const GLubyte *p;
+
+   if (!tObj || !fxcm_select(d, &face, &s, &t))
+      return 0;
+   img = tObj->Image[face][tObj->BaseLevel];
+   if (!img || !img->Data || img->TexFormat != &_mesa_texformat_rgba
+       || img->Width <= 0 || img->Height <= 0)
+      return 0;
+   fxcm_texel(s, t, img->Width, img->Height, &x, &y);
+   p = (const GLubyte *) img->Data + (y * img->Width + x) * 4;
+   rgb[0] = p[0];
+   rgb[1] = p[1];
+   rgb[2] = p[2];
+   return 1;
+}
+
+/* the palette a DOT3 draw's unit-0 texture is read through */
+static const FxU32 *
+fxd3_src_palette(fxMesaContext fxMesa, tfxTexInfo *ti)
+{
+   return fxMesa->haveGlobalPaletteTexture ? fxMesa->glbPalette.data
+                                           : ti->palette.data;
+}
+
+static void
+fxd3_download(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
+{
+   GuTexPalette pal;
+   fxd3_build_palette((const unsigned int *) src, (key >> 16) & 0xff,
+                      (key >> 8) & 0xff, key & 0xff, (unsigned int *) pal.data);
+   fxMesa->Glide.grTexDownloadTableExt(tmu, GR_TEXTABLE_PALETTE_6666_EXT, &pal);
+   fxMesa->d3palInHw = GL_TRUE;
+   fxMesa->d3palKey = (key & 0xffffffu) | FXD3_KEY_VALID;
+   fxMesa->d3palSrc = src;
+   fxd3_pals++;
+}
+
+/* Texture setup, before a paletted texture is sourced: a DOT3 draw's unit-0
+ * texture gets the DOT3 palette (for the last light texel; the draw's own is
+ * set at its render start, fxd3PaletteForDraw); any other paletted texture
+ * gets the real table back. Returns GL_TRUE when the palette is handled
+ * (the caller must not download the texture's own on top of it). */
+static GLboolean
+fxd3_palette_for_setup(GLcontext *ctx, struct gl_texture_object *tObj,
+                       tfxTexInfo *ti, GLint tmu)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   if (ti->info.format != GR_TEXFMT_P_8)
+      return GL_FALSE;
+   if (fxMesa->d3state == FXD3S_DOT3 && tObj == ctx->Texture.Unit[0]._Current) {
+      const FxU32 *src = fxd3_src_palette(fxMesa, ti);
+      /* no light seen yet: +Z, the flat normal's own light */
+      GLuint key = (fxMesa->d3palKey & FXD3_KEY_VALID) ? (fxMesa->d3palKey & 0xffffffu)
+                                                       : 0x8080ffu;
+      if (!(fxMesa->d3palInHw && fxMesa->d3palSrc == src
+            && fxMesa->d3palKey == (key | FXD3_KEY_VALID)))
+         fxd3_download(fxMesa, tmu, src, key);
+      fxShadowInvalidateTexSource();
+      return GL_TRUE;
+   }
+   if (fxMesa->d3palInHw) {
+      fxMesa->d3palInHw = GL_FALSE;
+      if (fxMesa->haveGlobalPaletteTexture)
+         grTexDownloadTable(fxMesa->glbPalType, &(fxMesa->glbPalette));
+      /* (a texture with its own palette downloads it in the caller) */
+      fxShadowInvalidateTexSource();
+   }
+   return GL_FALSE;
+}
+
+/* Render start of a DOT3 draw (fxtris.c): the light texel for this draw -
+ * the cube texture on unit 1 sampled at the mean direction of the draw's
+ * unit-1 texture coordinates (DOOM 3: the per-vertex tangent-space light
+ * vectors) - and its palette, downloaded only when that texel changed. */
+void
+fxd3PaletteForDraw(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+   struct gl_texture_object *bump = ctx->Texture.Unit[0]._Current;
+   struct gl_texture_object *cube = ctx->Texture.Unit[1]._Current;
+   GLvector4f *tc = VB->TexCoordPtr[1];
+   tfxTexInfo *ti;
+   const FxU32 *src;
+   float d[3];
+   GLubyte rgb[3];
+   GLuint key;
+
+   if (!bump || !bump->DriverData || !cube)
+      return;
+   ti = fxTMGetTexInfo(bump);
+   if (!tc || !tc->data
+       || !fxd3_mean_dir((const float *) tc->data, (int) VB->Count,
+                         (int) (tc->stride / sizeof(GLfloat)), (int) tc->size, d)
+       || !fxcm_sample(cube, d, rgb)) {
+      fxd3_noL++;
+      return;
+   }
+   fxd3_draws++;
+   key = ((GLuint) rgb[0] << 16) | ((GLuint) rgb[1] << 8) | rgb[2];
+   src = fxd3_src_palette(fxMesa, ti);
+   if (fxMesa->d3palInHw && fxMesa->d3palSrc == src
+       && fxMesa->d3palKey == (key | FXD3_KEY_VALID))
+      return;
+   fxd3_download(fxMesa, ti->whichTMU == FX_TMU1 ? GR_TMU1 : GR_TMU0, src, key);
+}
 
 
 static void
@@ -919,7 +1084,9 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
 
    if (ti->LODblend && ti->whichTMU == FX_TMU_SPLIT) {
       /* broadcast */
-      if ((ti->info.format == GR_TEXFMT_P_8)
+      /* [retro3dfx 0.1.93] the DOT3 palette, or the real table back */
+      if (!fxd3_palette_for_setup(fxMesa->glCtx, tObj, ti, GR_TMU0)
+          && (ti->info.format == GR_TEXFMT_P_8)
 	  && (!fxMesa->haveGlobalPaletteTexture)) {
 	 if (TDFX_DEBUG & VERBOSE_DRIVER) {
 	    fprintf(stderr, "fxSetupSingleTMU_NoLock: uploading texture palette\n");
@@ -967,7 +1134,9 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
 	 tmu = ti->whichTMU;
 
       /* pointcast */
-      if ((ti->info.format == GR_TEXFMT_P_8)
+      /* [retro3dfx 0.1.93] the DOT3 palette, or the real table back */
+      if (!fxd3_palette_for_setup(fxMesa->glCtx, tObj, ti, tmu)
+          && (ti->info.format == GR_TEXFMT_P_8)
 	  && (!fxMesa->haveGlobalPaletteTexture)) {
 	 if (TDFX_DEBUG & VERBOSE_DRIVER) {
 	    fprintf(stderr, "fxSetupSingleTMU_NoLock: uploading texture palette\n");
@@ -1420,6 +1589,12 @@ fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
     * we put these in reverse order, so that if we can't
     * do _REAL_ pointcast, the TMU0 table gets broadcasted
     */
+   /* [retro3dfx 0.1.93] a DOT3 palette left in the table goes (a DOT3 draw
+    * never takes this two-TMU path: its unit 1 is a cube map) */
+   if (fxMesa->d3palInHw) {
+      fxd3_palette_for_setup(fxMesa->glCtx, tObj0, ti0, ti0->whichTMU);
+      fxd3_palette_for_setup(fxMesa->glCtx, tObj1, ti1, ti1->whichTMU);
+   }
    if (!fxMesa->haveGlobalPaletteTexture) {
       /* pointcast */
       if (ti1->info.format == GR_TEXFMT_P_8) {
@@ -2325,16 +2500,108 @@ fxSetupStencil (GLcontext * ctx)
 
    if (us->stencilEnabled) {
       grEnable(GR_STENCIL_MODE_EXT);
-      fxMesa->Glide.grStencilOpExt(convertGLStencilOp(us->stencilFailFunc),
-                                   convertGLStencilOp(us->stencilZFailFunc),
-                                   convertGLStencilOp(us->stencilZPassFunc));
-      fxMesa->Glide.grStencilFuncExt(us->stencilFunction - GL_NEVER + GR_CMP_NEVER,
-                                     us->stencilRefValue,
-                                     us->stencilValueMask);
-      fxMesa->Glide.grStencilMaskExt(us->stencilWriteMask);
+      /* [retro3dfx 0.1.93] the FRONT face's state, read from Mesa: with
+       * GL_EXT_stencil_two_side the hooks above see whichever face
+       * glActiveStencilFaceEXT selected (DOOM 3 sets BACK, then FRONT), and
+       * one-sided rendering uses the front state (EXT_stencil_two_side).
+       * Without the extension ActiveFace is always 0 and these are exactly
+       * the values the hooks stored. */
+      fxs2ProgramFace(ctx, 0);
    } else {
       grDisable(GR_STENCIL_MODE_EXT);
    }
+}
+
+/* [retro3dfx 0.1.93] program Glide's one stencil state from Mesa's face f
+ * (0 front, 1 back) */
+void
+fxs2ProgramFace(GLcontext *ctx, GLint f)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   fxMesa->Glide.grStencilOpExt(convertGLStencilOp(ctx->Stencil.FailFunc[f]),
+                                convertGLStencilOp(ctx->Stencil.ZFailFunc[f]),
+                                convertGLStencilOp(ctx->Stencil.ZPassFunc[f]));
+   fxMesa->Glide.grStencilFuncExt(ctx->Stencil.Function[f] - GL_NEVER + GR_CMP_NEVER,
+                                  ctx->Stencil.Ref[f],
+                                  ctx->Stencil.ValueMask[f]);
+   fxMesa->Glide.grStencilMaskExt(ctx->Stencil.WriteMask[f]);
+}
+
+/* the Glide cull mode that removes GL front faces (cull_front) or GL back
+ * faces, for the current glFrontFace - fxSetupCull's own mapping */
+static GrCullMode_t
+fxs2_cull_for(GLcontext *ctx, GLboolean cull_front)
+{
+   GLboolean ccw = (ctx->Polygon.FrontFace == GL_CCW);
+   if (cull_front)
+      return ccw ? GR_CULL_POSITIVE : GR_CULL_NEGATIVE;
+   return ccw ? GR_CULL_NEGATIVE : GR_CULL_POSITIVE;
+}
+
+/* [retro3dfx 0.1.93] RETROGL_STENCIL2S (fxdoom3.h): the render start of a
+ * two-sided stencil draw (fxtris.c). Walk 1 draws the GL back faces with the
+ * back state (the card culls the front ones); fxMultipass_TwoSide then runs
+ * walk 2 over the same transformed vertices - the front faces with the front
+ * state. With GL culling on only one walk is needed: culling back faces
+ * leaves the one-sided front state as it is; culling front faces draws the
+ * back faces with the back state. s2pass: 0 = nothing to undo, 1 = walk 1 of
+ * 2, 2 = walk 2, 3 = the only walk, back state. */
+void
+fxs2Begin(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   fxMesa->s2pass = 0;
+   if (ctx->Polygon.CullFlag
+       && (ctx->Polygon.CullFaceMode == GL_BACK
+           || ctx->Polygon.CullFaceMode == GL_FRONT_AND_BACK))
+      return;
+   fxs2ProgramFace(ctx, 1);
+   fxs2_draws++;
+   if (ctx->Polygon.CullFlag) {         /* GL_FRONT: GL culls them already */
+      fxMesa->s2pass = 3;
+      return;
+   }
+   fxMesa->s2cullOverride = (GLint) fxs2_cull_for(ctx, GL_TRUE);
+   fxSetupCull(ctx);
+   fxMesa->s2pass = 1;
+}
+
+GLboolean
+fxMultipass_TwoSide(GLcontext *ctx, GLuint pass)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   if (fxMesa->s2pass == 1 && pass == 1) {
+      fxs2ProgramFace(ctx, 0);
+      fxMesa->s2cullOverride = (GLint) fxs2_cull_for(ctx, GL_FALSE);
+      fxSetupCull(ctx);
+      fxMesa->s2pass = 2;
+      return GL_TRUE;
+   }
+   if (fxMesa->s2pass) {
+      /* back to the one-sided state: front stencil, GL's own culling */
+      fxMesa->s2pass = 0;
+      fxMesa->s2cullOverride = -1;
+      fxSetupCull(ctx);
+      fxs2ProgramFace(ctx, 0);
+   }
+   return GL_FALSE;
+}
+
+/* [retro3dfx 0.1.93] RETROGL_ZBIAS (fxdoom3.h fxzb_applies): the chip's
+ * constant depth bias, programmed only when it changes */
+void
+fxSetupZBias(GLcontext *ctx, GLboolean on, FxI32 level)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   FxI32 want = on ? level : 0;
+
+   if (fxMesa->zbiasValid && fxMesa->zbiasLevel == want)
+      return;
+   grDepthBiasLevel(want);
+   fxMesa->zbiasLevel = want;
+   fxMesa->zbiasValid = GL_TRUE;
 }
 
 /************************************************************************/
@@ -2576,6 +2843,11 @@ fxSetupCull(GLcontext * ctx)
       }
    }
 
+   /* [retro3dfx 0.1.93] a two-sided stencil walk (fxs2Begin) culls the other
+    * facing itself */
+   if (fxMesa->s2cullOverride >= 0 && fxMesa->raster_primitive == GL_TRIANGLES)
+      mode = (GrCullMode_t) fxMesa->s2cullOverride;
+
    if (fxMesa->cullMode != mode) {
       fxMesa->cullMode = mode;
       grCullMode(mode);
@@ -2649,6 +2921,7 @@ fxDDEnable(GLcontext * ctx, GLenum cap, GLboolean state)
    case GL_POLYGON_SMOOTH:
    case GL_TEXTURE_1D:
    case GL_TEXTURE_2D:
+   case GL_TEXTURE_CUBE_MAP_ARB:   /* [retro3dfx 0.1.93] RETROGL_CUBEMAP */
       fxMesa->new_state |= FX_NEW_TEXTURING;
       break;
    default:

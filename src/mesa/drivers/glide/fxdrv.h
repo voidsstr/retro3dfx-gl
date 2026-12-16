@@ -418,7 +418,11 @@ tfxUnitsState;
 			        _NEW_STENCIL|		\
 			        _NEW_BUFFERS|		\
 			        _NEW_COLOR|		\
-			        _NEW_LIGHT)
+			        _NEW_LIGHT|		\
+			        _NEW_DEPTH|		\
+			        _NEW_POLYGON)	/* [retro3dfx 0.1.93] the two-sided\
+				 * stencil split reads depth writes and the\
+				 * polygon mode (fx_check_IsInHardware) */
 
 /* Covers the state referenced by fxDDChooseRenderState
  */
@@ -556,6 +560,31 @@ struct tfxMesaContext
    GLboolean haveZBuffer;
    GLboolean haveDoubleBuffer;
    GLboolean haveGlobalPaletteTexture;
+
+   /* [retro3dfx 0.1.93] DOOM 3-class emulation (fxdoom3.h). d3state is what
+    * fx_check_IsInHardware decided for the current state: FXD3S_NONE, a DOT3
+    * draw done with a palette (FXD3S_DOT3), or a draw to drop before T&L
+    * (FXD3S_SKIP). d3palInHw: a DOT3 palette replaced the texture table in
+    * hardware (the next ordinary paletted setup puts the real one back);
+    * d3palKey/d3palSrc: what that palette was built from (cube texel RGB |
+    * FXD3_KEY_VALID, and the source table); d3palSerial counts global palette
+    * changes. s2pass: the two-sided stencil walk in progress (0 = none);
+    * s2cullOverride: -1, or the Glide cull mode fxSetupCull uses for
+    * triangles during that walk. zbiasLevel: the depth bias programmed
+    * (RETROGL_ZBIAS), zbiasValid = 0 until the first program. */
+   GLuint d3state;
+   GLuint d3why;		/* FXD3S_SKIP: 1 RETROGL_DOT3=skip, 2 DOT3 on an
+				 * unpaletted texture, 3 another cube/DOT3 use */
+   GLboolean d3palInHw;
+   GLuint d3palKey;
+   const void *d3palSrc;
+   GLuint d3palSerial;
+   GLint s2pass;
+   GLint s2cullOverride;
+   GLboolean s2split;
+   FxI32 zbiasLevel;
+   GLboolean zbiasValid;
+
    GLint swapInterval;
    GLint maxPendingSwapBuffers;
 
@@ -884,6 +913,33 @@ extern int TDFX_DEBUG;
 /* dirty hacks */
 #define FX_RESCALE_BIG_TEXURES_HACK   1
 #define FX_COMPRESS_S3TC_AS_FXT1_HACK 1
+
+/* [retro3dfx 0.1.93] DOOM 3-class emulation (fxdoom3.h; switches read once in
+ * fxsetup.c fxSetupShadowReset with the others, -1 = not read yet).
+ * fxem_scope: this process gets the emulated extensions (RETROGL_EMULATE and
+ * the image name); fxd3_mode_cur / fxcm_mode_cur / fxs2_mode_cur /
+ * fxzb_mode_cur: RETROGL_DOT3 / _CUBEMAP / _STENCIL2S / _ZBIAS; *_known = 0
+ * for a value that is none of the words. The counters are for the totals line
+ * at context destruction (fxapi.c). */
+#include "fxdoom3.h"
+#define FXD3S_NONE 0
+#define FXD3S_DOT3 1
+#define FXD3S_SKIP 2
+#define FXD3_KEY_VALID 0x1000000u
+extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
+extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
+extern int fxs2_mode_cur, fxs2_known, fxzb_mode_cur, fxzb_known;
+extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL;
+extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
+extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
+extern void fxDoom3ReadSwitches(void);
+extern const char *fxwgl_exe_path(void);
+extern void fxd3PaletteForDraw(GLcontext *ctx);
+extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
+extern void fxs2Begin(GLcontext *ctx);
+extern void fxSetupZBias(GLcontext *ctx, GLboolean on, FxI32 level);
+extern void fxs2ProgramFace(GLcontext *ctx, GLint f);
+extern void fxShadowInvalidateTexSource(void);
 
 /* [retro3dfx] 0.1.67 fxprof.c: opt-in render-thread sampler (RETROGL_PROF) */
 extern void fxProfStart(void);

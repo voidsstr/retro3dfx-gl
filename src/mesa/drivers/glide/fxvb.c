@@ -675,6 +675,15 @@ void fxCheckTexSizes( GLcontext *ctx )
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    fxMesaContext fxMesa = FX_CONTEXT( ctx );
 
+   /* [retro3dfx 0.1.93] fxdoom3.h - the render start of every hardware draw:
+    * a DOT3 draw's palette (its light texel is known only now, from this
+    * draw's texture coordinates), and the first walk of a two-sided stencil
+    * draw (fxMultipass_TwoSide runs the second over the same vertices) */
+   if (fxMesa->d3state == FXD3S_DOT3)
+      fxd3PaletteForDraw(ctx);
+   if (fxMesa->s2split)
+      fxs2Begin(ctx);
+
    if (!setup_tab[fxMesa->SetupIndex].check_tex_sizes(ctx)) {
       GLuint ind = fxMesa->SetupIndex |= (SETUP_PTEX|SETUP_RGBA);
 

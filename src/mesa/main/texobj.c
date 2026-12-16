@@ -941,7 +941,14 @@ _mesa_PrioritizeTextures( GLsizei n, const GLuint *texName,
       }
    }
 
-   ctx->NewState |= _NEW_TEXTURE;
+   /* [retro3dfx 0.1.93] Only a driver with a PrioritizeTexture hook (a
+    * texture manager) acts on a priority; nothing else in Mesa reads it while
+    * drawing (glGetTexParameter reads the field directly). Raising
+    * _NEW_TEXTURE without one re-validated every texture unit for nothing:
+    * DOOM 3 with com_purgeAll (set below 512 MB RAM) calls this once per
+    * texture bind, ~2,800 times a frame (evidence perf_1215/doom3/gllog). */
+   if (ctx->Driver.PrioritizeTexture)
+      ctx->NewState |= _NEW_TEXTURE;
 }
 
 /**

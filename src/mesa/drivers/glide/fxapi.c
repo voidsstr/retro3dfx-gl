@@ -43,6 +43,7 @@
 #include <math.h>
 #include "fxdrv.h"
 #include "fxrlog.h"   /* [retro3dfx] C:\retrogl.log context-creation tracer */
+#include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -899,6 +900,39 @@ fxMesaCreateContext(GLuint win,
               " (S3TC/DXTn, FXT1, GL_COMPRESSED_RGB[A]); generic alpha/luminance/intensity stay"
               " uncompressed",
          fxtc_known ? "" : " [the variable holds none of 0/off/1/game/force: the default applies]");
+ /* [retro3dfx 0.1.93] fxdoom3.h: who gets the DOOM 3-class extensions and how
+  * they are done, then the capability markers (fxcaps.h) the 3dfx Control
+  * Panel reads - logging them also keeps the table in the image */
+ rgl_log("doom3: RETROGL_EMULATE=%s%s -> this process (%s) %s the emulated extensions",
+         fxem_mode_cur == FXEM_ALL ? "all" : fxem_mode_cur == FXEM_NONE ? "0" : "doom3",
+         fxem_known ? "" : " [unknown value: the default (doom3) applies]",
+         fxem_exe_d3 ? "a doom3*.exe" : "not doom3*.exe",
+         fxem_scope ? "GETS" : "does not get");
+ rgl_log("doom3: RETROGL_DOT3=%s%s RETROGL_CUBEMAP=%s%s RETROGL_STENCIL2S=%d%s%s "
+         "RETROGL_ZBIAS=%d%s (fxdoom3.h)",
+         fxd3_mode_cur == FXD3_SKIP ? "skip" : fxd3_mode_cur == FXD3_OFF ? "0" : "draw",
+         fxd3_known ? "" : " [unknown: draw]",
+         fxcm_mode_cur == FXCM_OFF ? "0" : "skip",
+         fxcm_known ? "" : " [unknown: skip]",
+         fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
+         fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
+         fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
+ {
+    int ci;
+    char caps[1024];
+    size_t used = 0;
+    caps[0] = '\0';
+    for (ci = 0; rgl_caps[ci]; ci++) {
+       size_t n = strlen(rgl_caps[ci]);
+       if (used + n + 2 >= sizeof(caps))
+          break;
+       if (used)
+          caps[used++] = ' ';
+       memcpy(caps + used, rgl_caps[ci], n + 1);
+       used += n;
+    }
+    rgl_log("caps: %s", caps);
+ }
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
   * process, and when nothing reached the remap - a game that picks its format
@@ -1279,6 +1313,16 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "%lu compressed request(s) FXT1 has no form for (generic alpha/luminance/"
               "intensity, or 1D) stored uncompressed",
               fxtc_mode_cur == FXTC_OFF ? "off" : "game", fxtc_stored, fxtc_kept, fxtc_nofxt1);
+   /* [retro3dfx 0.1.93] fxdoom3.h */
+   if (fxem_scope || fxzb_states)
+      rgl_log("doom3 totals: DOT3 draws %lu with %lu palette download(s), %lu kept the last "
+              "palette (no usable light), %lu dropped by RETROGL_DOT3=skip, %lu dropped "
+              "(normal map not paletted: set image_useNormalCompression 1); cube faces stored "
+              "%lu (%lu too large, dimensions only), %lu cube draw(s) dropped; two-sided "
+              "stencil draws %lu walked twice over one transform, %lu state(s) sent to "
+              "software; constant polygon offsets in hardware: %lu state(s)",
+              fxd3_draws, fxd3_pals, fxd3_noL, fxd3_skipped, fxd3_nopal,
+              fxcm_faces, fxcm_big, fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

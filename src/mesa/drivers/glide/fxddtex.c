@@ -636,6 +636,13 @@ fxDDTexPalette(GLcontext * ctx, struct gl_texture_object *tObj)
       }
       fxMesa->glbPalType = convertPalette(fxMesa, fxMesa->glbPalette.data, &ctx->Texture.Palette);
       fxMesa->new_state |= FX_NEW_TEXTURING;
+      /* [retro3dfx 0.1.93] the download below replaces any DOT3 palette in the
+       * table (fxdoom3.h), and may change the table type: re-source the next
+       * paletted texture (the shadow's key has no table type) */
+      fxMesa->d3palInHw = GL_FALSE;
+      fxMesa->d3palKey = 0;
+      fxMesa->d3palSerial++;
+      fxShadowInvalidateTexSource();
 
       /* [retro3dfx 0.1.79] QUIT-TRACE: Quake II resets the shared palette in
        * CL_Disconnect, i.e. at quit - a late one arms the per-swap log */
@@ -769,6 +776,56 @@ fxTexGetInfo(int w, int h, GrLOD_t * lodlevel, GrAspectRatio_t * ar,
 
 
    return 1;
+}
+
+/* [retro3dfx 0.1.93] RETROGL_CUBEMAP (fxdoom3.h): the VSA-100 cannot sample a
+ * cube map, so a face never reaches texture memory. It is kept in system
+ * memory instead - level BaseLevel only, RGBA8 (Mesa's GLchan RGBA, so Mesa
+ * frees it), at most FXCM_MAX_STORED texels a side - for the DOT3 lookups
+ * (fxsetup.c fxcm_sample); every other level, and a larger face, keeps only
+ * its dimensions, which is all Mesa's completeness test reads. The texture
+ * object gets no tfxTexInfo, so the texture manager never sees it. */
+static GLboolean
+fxcm_is_face(GLenum target)
+{
+   return target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X_ARB
+       && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_ARB;
+}
+
+static void
+fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
+              GLenum format, GLenum type, const GLvoid *pixels,
+              const struct gl_pixelstore_attrib *packing,
+              struct gl_texture_object *texObj,
+              struct gl_texture_image *texImage)
+{
+   texImage->TexFormat = &_mesa_texformat_rgba;
+   texImage->FetchTexelc = texImage->TexFormat->FetchTexel2D;
+   texImage->FetchTexelf = texImage->TexFormat->FetchTexel2Df;
+   texImage->IsCompressed = GL_FALSE;   /* stored as RGBA, whatever was asked */
+   texImage->CompressedSize = 0;
+   if (level != texObj->BaseLevel)
+      return;
+   if (width > FXCM_MAX_STORED || height > FXCM_MAX_STORED || !pixels) {
+      if (pixels)
+         fxcm_big++;
+      return;
+   }
+   texImage->Data = MESA_PBUFFER_ALLOC(width * height * 4);
+   if (!texImage->Data) {
+      _mesa_error(ctx, GL_OUT_OF_MEMORY, "glTexImage2D(cube face)");
+      return;
+   }
+   if (!texImage->TexFormat->StoreImage(ctx, 2, texImage->Format,
+                                        texImage->TexFormat, texImage->Data,
+                                        0, 0, 0, width * 4, 0,
+                                        width, height, 1,
+                                        format, type, pixels, packing)) {
+      MESA_PBUFFER_FREE(texImage->Data);
+      texImage->Data = NULL;
+      return;
+   }
+   fxcm_faces++;
 }
 
 static GLboolean
@@ -1718,6 +1775,13 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
        fflush(stderr);
    }
 
+   /* [retro3dfx 0.1.93] RETROGL_CUBEMAP: a cube face stays in system memory */
+   if (fxcm_is_face(target)) {
+      fxcmStoreFace(ctx, level, width, height, format, type, pixels, packing,
+                    texObj, texImage);
+      return;
+   }
+
    if (!fxIsTexSupported(target, internalFormat, texImage)) {
       if (getenv("FX_TRACE_TEX")) {
          fprintf(stderr, "fxDDTexImage2D: UNSUPPORTED int 0x%x fmt 0x%x type 0x%x %dx%d border=%d\n",
@@ -1960,6 +2024,18 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
        fprintf(stderr, "fxDDTexSubImage2D: id=%d\n", texObj->Name);
    }
 
+   /* [retro3dfx 0.1.93] RETROGL_CUBEMAP: update the stored face, if any */
+   if (fxcm_is_face(target)) {
+      if (texImage->Data && texImage->TexFormat == &_mesa_texformat_rgba && pixels)
+         texImage->TexFormat->StoreImage(ctx, 2, texImage->Format,
+                                         texImage->TexFormat, texImage->Data,
+                                         xoffset, yoffset, 0,
+                                         texImage->Width * 4, 0,
+                                         width, height, 1,
+                                         format, type, pixels, packing);
+      return;
+   }
+
    if (!texObj->DriverData) {
       _mesa_problem(ctx, "problem in fxDDTexSubImage2D");
       return;
@@ -2093,6 +2169,14 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
        fprintf(stderr, "fxDDCompressedTexImage2D: id=%d int 0x%x  %dx%d\n",
                        texObj->Name, internalFormat,
                        width, height);
+   }
+
+   /* [retro3dfx 0.1.93] RETROGL_CUBEMAP: a pre-compressed cube face keeps its
+    * dimensions only (DOOM 3 sends its cube faces as plain images) */
+   if (fxcm_is_face(target)) {
+      fxcmStoreFace(ctx, level, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+                    NULL, NULL, texObj, texImage);
+      return;
    }
 
    assert(texImage->IsCompressed);
@@ -2233,6 +2317,9 @@ fxDDCompressedTexSubImage2D( GLcontext *ctx, GLenum target,
    if (TDFX_DEBUG & VERBOSE_TEXTURE) {
        fprintf(stderr, "fxDDCompressedTexSubImage2D: id=%d\n", texObj->Name);
    }
+
+   if (fxcm_is_face(target))      /* [retro3dfx 0.1.93] nothing stored to update */
+      return;
 
    ti = fxTMGetTexInfo(texObj);
    assert(ti);

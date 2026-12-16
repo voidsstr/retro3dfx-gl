@@ -200,7 +200,10 @@ static void fxDDClear_impl( GLcontext *ctx,
        */
       BEGIN_BOARD_LOCK();
       if (mask & DD_STENCIL_BIT) {
-	 fxMesa->Glide.grStencilMaskExt(fxMesa->unitsState.stencilWriteMask);
+	 /* [retro3dfx 0.1.93] the FRONT write mask (EXT_stencil_two_side:
+	  * clears use the front state; the hook's stored mask can be the
+	  * back face's). Without the extension the two are the same. */
+	 fxMesa->Glide.grStencilMaskExt(ctx->Stencil.WriteMask[0]);
 	 /* set stencil ref value = desired clear value */
 	 fxMesa->Glide.grStencilFuncExt(GR_CMP_ALWAYS, clearS, 0xff);
 	 fxMesa->Glide.grStencilOpExt(GR_STENCILOP_REPLACE,
@@ -1651,7 +1654,7 @@ fxDDFinish(GLcontext * ctx)
  * update (.124, 2026-10-02). GL_VERSION keeps Mesa's own answer first
  * ("1.2 Mesa 6.2.2"), so a game that parses the leading major.minor reads
  * what it always read. The build script refreshes the tag in this one line. */
-static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.84]";
+static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.93]";
 
 /* KW: Put the word Mesa in the render string because quakeworld
  * checks for this rather than doing a glGet(GL_MAX_TEXTURE_SIZE).
@@ -1770,6 +1773,18 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    fxMesa->unitsState.depthMask = GL_TRUE;
    fxMesa->unitsState.depthTestFunc = GL_LESS;
    fxMesa->unitsState.depthBias = 0;
+   /* [retro3dfx 0.1.93] fxdoom3.h: no two-sided walk, no DOT3 palette in the
+    * table, the depth bias not programmed yet (0 is GR_CULL_DISABLE, so the
+    * override's "none" must be -1) */
+   fxMesa->s2pass = 0;
+   fxMesa->s2cullOverride = -1;
+   fxMesa->s2split = GL_FALSE;
+   fxMesa->d3state = FXD3S_NONE;
+   fxMesa->d3palInHw = GL_FALSE;
+   fxMesa->d3palKey = 0;
+   fxMesa->d3palSrc = NULL;
+   fxMesa->zbiasValid = GL_FALSE;
+   fxMesa->zbiasLevel = 0;
 
    fxMesa->unitsState.stencilWriteMask = 0xff;
 
@@ -2044,6 +2059,24 @@ fxDDInitExtensions(GLcontext * ctx)
 #if 0
    /* this requires _tnl_vertex_cull_stage in the pipeline */
    _mesa_enable_extension(ctx, "EXT_cull_vertex");
+
+   /* [retro3dfx 0.1.93] DOOM 3-class features (fxdoom3.h), for the processes
+    * RETROGL_EMULATE names (by default an image called doom3*.exe): DOOM 3
+    * 1.3 refuses to start without cube maps and DOT3, and takes its one-draw
+    * shadow-volume path with two-sided stencil. */
+   fxDoom3ReadSwitches();
+   if (fxem_scope) {
+      if (fxcm_mode_cur != FXCM_OFF) {
+         _mesa_enable_extension(ctx, "GL_ARB_texture_cube_map");
+         _mesa_enable_extension(ctx, "GL_EXT_texture_cube_map");
+      }
+      if (fxd3_mode_cur != FXD3_OFF && fxMesa->HaveCmbExt) {
+         _mesa_enable_extension(ctx, "GL_ARB_texture_env_dot3");
+         _mesa_enable_extension(ctx, "GL_EXT_texture_env_dot3");
+      }
+      if (fxs2_mode_cur == FXDM_ON && fxMesa->haveHwStencil)
+         _mesa_enable_extension(ctx, "GL_EXT_stencil_two_side");
+   }
 #endif
 }
 
@@ -2051,6 +2084,61 @@ fxDDInitExtensions(GLcontext * ctx)
 /************************************************************************/
 /************************************************************************/
 /************************************************************************/
+
+/* [retro3dfx 0.1.93] fxdoom3.h: GL's DOT3 on a texture unit */
+static GLboolean
+fxd3_unit_dot3(const struct gl_texture_unit *u)
+{
+   GLenum m = u->Combine.ModeRGB;
+   return u->_ReallyEnabled && u->EnvMode == GL_COMBINE_EXT
+       && (m == GL_DOT3_RGB_ARB || m == GL_DOT3_RGBA_ARB
+           || m == GL_DOT3_RGB_EXT || m == GL_DOT3_RGBA_EXT);
+}
+
+/* DOOM 3's bump pass on unit 1 (draw_arb.cpp): DOT3_RGBA of the unit's own
+ * texture and PREVIOUS, both as colour, no scale */
+static GLboolean
+fxd3_unit_doom3_dot3(const struct gl_texture_unit *u)
+{
+   const struct gl_tex_env_combine_state *c = &u->Combine;
+   GLenum s0 = c->SourceRGB[0], s1 = c->SourceRGB[1];
+   return u->EnvMode == GL_COMBINE_EXT
+       && (c->ModeRGB == GL_DOT3_RGBA_ARB || c->ModeRGB == GL_DOT3_RGBA_EXT)
+       && ((s0 == GL_TEXTURE && s1 == GL_PREVIOUS_EXT)
+           || (s0 == GL_PREVIOUS_EXT && s1 == GL_TEXTURE))
+       && c->OperandRGB[0] == GL_SRC_COLOR && c->OperandRGB[1] == GL_SRC_COLOR
+       && c->ScaleShiftRGB == 0;
+}
+
+/* What a state that enables a cube map or a DOT3 combine becomes: FXD3S_DOT3
+ * (the DOOM 3 bump pass, drawn with a palette), FXD3S_SKIP (dropped before
+ * T&L, *why = the reason) or FXD3S_NONE (outside the emulation's scope: the
+ * old software fallback). */
+static GLuint
+fxd3_classify(GLcontext *ctx, GLuint *why)
+{
+   const struct gl_texture_unit *u0 = &ctx->Texture.Unit[0];
+   const struct gl_texture_unit *u1 = &ctx->Texture.Unit[1];
+
+   *why = 0;
+   if (!fxem_scope)
+      return FXD3S_NONE;
+   if ((u1->_ReallyEnabled & TEXTURE_CUBE_BIT) && fxd3_unit_doom3_dot3(u1)
+       && (u0->_ReallyEnabled & TEXTURE_2D_BIT) && !fxd3_unit_dot3(u0)) {
+      const struct gl_texture_object *t0 = u0->_Current;
+      const struct gl_texture_image *img = t0 ? t0->Image[0][t0->BaseLevel] : NULL;
+      if (fxd3_mode_cur == FXD3_SKIP) {
+         *why = 1;
+         return FXD3S_SKIP;
+      }
+      if (img && img->Format == GL_COLOR_INDEX)
+         return FXD3S_DOT3;
+      *why = 2;
+      return FXD3S_SKIP;
+   }
+   *why = 3;
+   return FXD3S_SKIP;
+}
 
 /* Check if the hardware supports the current context
  *
@@ -2061,12 +2149,61 @@ fx_check_IsInHardware(GLcontext * ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
+   fxMesa->d3state = FXD3S_NONE;   /* [retro3dfx 0.1.93] fxdoom3.h */
+   fxMesa->s2split = GL_FALSE;
+
    if (ctx->RenderMode != GL_RENDER) {
       return FX_FALLBACK_RENDER_MODE;
    }
 
    if (ctx->Stencil.Enabled && !fxMesa->haveHwStencil) {
       return FX_FALLBACK_STENCIL;
+   }
+
+   /* [retro3dfx 0.1.93] RETROGL_STENCIL2S: a two-sided stencil draw is
+    * walked twice over one transform (fxsetup.c fxs2Begin), which is exact
+    * only when the two faces' updates commute (fxdoom3.h fxs2_exact); any
+    * other two-sided state - and one that also needs the colour-sum
+    * multipass, or unfilled polygons - goes to software. */
+   if (ctx->Stencil.Enabled && ctx->Stencil.TestTwoSide) {
+      unsigned int func[2], wm[2], sf[2], zf[2], zp[2];
+      int f;
+      for (f = 0; f < 2; f++) {
+         func[f] = ctx->Stencil.Function[f];
+         wm[f] = ctx->Stencil.WriteMask[f];
+         sf[f] = ctx->Stencil.FailFunc[f];
+         zf[f] = ctx->Stencil.ZFailFunc[f];
+         zp[f] = ctx->Stencil.ZPassFunc[f];
+      }
+      if (!fxs2_exact(func, wm, sf, zf, zp, 0xffu,
+                      ctx->Depth.Test && ctx->Depth.Mask,
+                      ctx->Color.ColorMask[RCOMP] || ctx->Color.ColorMask[GCOMP]
+                      || ctx->Color.ColorMask[BCOMP] || ctx->Color.ColorMask[ACOMP])
+          || (ctx->_TriangleCaps & DD_TRI_UNFILLED)
+          || NEED_SECONDARY_COLOR(ctx)) {
+         fxs2_soft++;
+         return FX_FALLBACK_STENCIL;
+      }
+      fxMesa->s2split = GL_TRUE;
+   }
+
+   /* [retro3dfx 0.1.93] RETROGL_DOT3 / RETROGL_CUBEMAP: the VSA-100 samples
+    * no cube map and computes no dot product. DOOM 3's bump pass is drawn
+    * with a palette (unit 1 is consumed); any other use is dropped. A dropped
+    * draw needs none of the tests below - nothing of it reaches the card. */
+   if (((ctx->Texture.Unit[0]._ReallyEnabled | ctx->Texture.Unit[1]._ReallyEnabled)
+        & TEXTURE_CUBE_BIT)
+       || fxd3_unit_dot3(&ctx->Texture.Unit[0])
+       || fxd3_unit_dot3(&ctx->Texture.Unit[1])) {
+      GLuint why;
+      GLuint st = fxd3_classify(ctx, &why);
+      if (st == FXD3S_SKIP) {
+         fxMesa->d3state = FXD3S_SKIP;
+         fxMesa->d3why = why;
+         fxMesa->s2split = GL_FALSE;
+         return 0;
+      }
+      fxMesa->d3state = st;
    }
 
    if (ctx->Color._DrawDestMask != DD_FRONT_LEFT_BIT &&
@@ -2130,7 +2267,9 @@ fx_check_IsInHardware(GLcontext * ctx)
       return FX_FALLBACK_TEXTURE_MAP;
 
    if (fxMesa->haveTwoTMUs) {
-      if (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
+      /* [retro3dfx 0.1.93] a DOT3 draw's cube unit is consumed by the palette */
+      if (fxMesa->d3state != FXD3S_DOT3
+          && (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT)))
 	 return FX_FALLBACK_TEXTURE_MAP;
 
       if (ctx->Texture.Unit[0]._ReallyEnabled) {

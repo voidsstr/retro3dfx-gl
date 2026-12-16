@@ -325,6 +325,21 @@ static void rgl_first_entry(const char *fn)
       rgl_log("  glide3x.dll  : NOT LOADED (GetModuleHandle failed)");
 }
 
+/* [retro3dfx 0.1.93] the process image path, for RETROGL_EMULATE's DOOM 3 scope
+ * (fxdoom3.h fxem_exe_is_doom3). Read once; "" when Windows will not say. */
+const char *fxwgl_exe_path(void)
+{
+   static char path[MAX_PATH];
+   static int done = 0;
+   if (!done) {
+      done = 1;
+      if (!GetModuleFileNameA(NULL, path, sizeof(path)))
+         path[0] = '\0';
+      path[sizeof(path) - 1] = '\0';
+   }
+   return path;
+}
+
 /* [retro3dfx] DllMain fires the instant ANY app LoadLibrary's us — before the
  * app calls a single GL entry point. This distinguishes "GoldSrc never loaded
  * our MiniGL" (no line) from "loaded it but failed before calling GL" (line

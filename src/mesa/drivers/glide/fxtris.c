@@ -1315,6 +1315,27 @@ void fxDDChooseRenderState(GLcontext *ctx)
    GLuint flags = ctx->_TriangleCaps;
    GLuint index = 0;
 
+   /* [retro3dfx 0.1.93] RETROGL_ZBIAS (fxdoom3.h fxzb_applies): a constant
+    * polygon offset - glPolygonOffset(0, units), every one DOOM 3 sets - is
+    * the chip's own depth bias, so the draw keeps the batched path instead of
+    * Mesa's per-triangle offset template (which divides by each triangle's
+    * area only to multiply the slope by a factor of 0). One unit is one depth
+    * step, as Mesa's software offset adds (MRD 1.0). */
+   {
+      long zlevel = 0;
+      GLboolean zb = GL_FALSE;
+      if ((flags & DD_TRI_OFFSET) && fxzb_mode_cur == FXDM_ON
+          && fxzb_applies(ctx->Polygon.OffsetFactor, ctx->Polygon.OffsetUnits,
+                          ctx->Polygon.OffsetFill, ctx->Polygon.OffsetLine,
+                          ctx->Polygon.OffsetPoint,
+                          (flags & DD_TRI_UNFILLED) != 0, &zlevel)) {
+         zb = GL_TRUE;
+         flags &= ~DD_TRI_OFFSET;
+         fxzb_states++;
+      }
+      fxSetupZBias(ctx, zb, (FxI32) zlevel);
+   }
+
    if (flags & (ANY_FALLBACK_FLAGS|ANY_RASTER_FLAGS)) {
       if (flags & ANY_RASTER_FLAGS) {
 	 if (flags & DD_TRI_LIGHT_TWOSIDE)    index |= FX_TWOSIDE_BIT;
@@ -1450,6 +1471,19 @@ static void fxRunPipeline( GLcontext *ctx )
 
    fxMesa->new_gl_state = 0;
 
+   /* [retro3dfx 0.1.93] fxdoom3.h: a draw the card cannot do with a cube map
+    * or DOT3 - or one RETROGL_DOT3=skip drops - ends here, before T&L, so it
+    * costs no transform either (the vertices are simply not drawn). */
+   if (fxMesa->d3state == FXD3S_SKIP && !fxMesa->fallback) {
+      if (fxMesa->d3why == 1)
+         fxd3_skipped++;
+      else if (fxMesa->d3why == 2)
+         fxd3_nopal++;
+      else
+         fxcm_skipped++;
+      return;
+   }
+
    /* [retro3dfx] FX_PROFILE=1: the multitexture cost is flat against
     * resolution and is NOT per-surface state (only 2 setup calls/frame), so
     * time the TNL pipeline itself and count the vertices going through it. */
@@ -1579,7 +1613,11 @@ void fxCheckIsInHardware( GLcontext *ctx )
             fprintf(stderr, "Voodoo ! leave SW 0x%08x %s\n", oldfallback, getFallbackString(oldfallback));
          }
       }
-      tnl->Driver.Render.Multipass = (HAVE_SPEC && NEED_SECONDARY_COLOR(ctx)) ? fxMultipass_ColorSum : NULL;
+      /* [retro3dfx 0.1.93] a two-sided stencil draw walks its vertices twice
+       * (fxsetup.c fxs2Begin / fxMultipass_TwoSide); fx_check_IsInHardware
+       * sends a state needing both multipasses to software */
+      tnl->Driver.Render.Multipass = (HAVE_SPEC && NEED_SECONDARY_COLOR(ctx)) ? fxMultipass_ColorSum
+                                   : fxMesa->s2split ? fxMultipass_TwoSide : NULL;
    }
 }
 
