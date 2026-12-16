@@ -2853,6 +2853,27 @@ fxs2_cull_for(GLcontext *ctx, GLboolean cull_front)
    return ccw ? GR_CULL_NEGATIVE : GR_CULL_POSITIVE;
 }
 
+/* [retro3dfx 0.1.94 review] the raster class (fxtris.c reduced_prim) of the
+ * first primitive Mesa's render stage will notify for this vertex buffer -
+ * tnl/t_vb_render.c run_render skips the empty ones - or -1 when the buffer
+ * draws nothing (never GL_NONE: that is GL_POINTS' value). Unfilled polygons,
+ * which notify no triangle class, never reach a split (fx_check_IsInHardware
+ * sends them to software). */
+static GLint
+fxs2_first_class(GLcontext *ctx)
+{
+   const struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+   GLuint i;
+
+   for (i = 0; i < VB->PrimitiveCount; i++)
+      if (VB->Primitive[i].count) {
+         const GLuint m = VB->Primitive[i].mode & PRIM_MODE_MASK;
+         return m == GL_POINTS ? (GLint) GL_POINTS
+              : m < GL_TRIANGLES ? (GLint) GL_LINES : (GLint) GL_TRIANGLES;
+      }
+   return -1;
+}
+
 /* [retro3dfx 0.1.93] RETROGL_STENCIL2S (fxdoom3.h): the render start of a
  * two-sided stencil draw (fxtris.c). Walk 1 draws the GL back faces with the
  * back state (the card culls the front ones); fxMultipass_TwoSide then runs
@@ -2864,7 +2885,15 @@ fxs2_cull_for(GLcontext *ctx, GLboolean cull_front)
  * [0.1.94] The back state is for TRIANGLES: points and lines take the front
  * state once (fxs2ProgramForPrim), so the state is programmed for the raster
  * primitive in force once s2pass is known - the draw's first primitive
- * notifies no change when it is the class the previous draw ended with. */
+ * notifies no change when it is the class the previous draw ended with.
+ * [0.1.94 review] ... and ONLY then: this runs at the render start (fxvb.c
+ * fxCheckTexSizes), before the first PrimitiveNotify, so raster_primitive is
+ * still the PREVIOUS draw's last class. When this draw's first primitive is
+ * another class, its notify changes the raster primitive and fxRasterPrimitive
+ * programs (and counts) that class before anything is drawn; programming the
+ * stale class here as well counted a point/line run that never happened in
+ * fxs2_prims - the "0 point/line run(s)" the .124 plan reads - and sent a
+ * write mask or front state no primitive used (fxs2_first_class). */
 void
 fxs2Begin(GLcontext *ctx)
 {
@@ -2878,20 +2907,23 @@ fxs2Begin(GLcontext *ctx)
    fxs2_draws++;
    if (ctx->Polygon.CullFlag) {         /* GL_FRONT: GL culls them already */
       fxMesa->s2pass = 3;
-      fxs2ProgramForPrim(ctx);
+      if (fxs2_first_class(ctx) == (GLint) fxMesa->raster_primitive)
+         fxs2ProgramForPrim(ctx);
       return;
    }
    fxMesa->s2cullOverride = (GLint) fxs2_cull_for(ctx, GL_TRUE);
    fxSetupCull(ctx);
    fxMesa->s2pass = 1;
-   fxs2ProgramForPrim(ctx);
+   if (fxs2_first_class(ctx) == (GLint) fxMesa->raster_primitive)
+      fxs2ProgramForPrim(ctx);
 }
 
 /* [retro3dfx 0.1.94] fxdoom3.h fxs2_prim_face: inside a split (s2pass 1 or
  * 3), the stencil state of the raster primitive in force - the back state for
  * triangles; the front state for points and lines in the only walk; and in
  * walk 1 of 2 a write mask of 0 for points and lines (walk 2 draws them with
- * the front state, once). Called by fxs2Begin and at every raster primitive
+ * the front state, once). Called by fxs2Begin (only when the draw's first
+ * primitive is the class already in force) and at every raster primitive
  * change (fxtris.c fxRasterPrimitive); walk 2 needs nothing (fxMultipass_
  * TwoSide programs the front state, its write mask included, for everything). */
 void
