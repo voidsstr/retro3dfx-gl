@@ -55,7 +55,28 @@ struct vertex_stage_data {
    GLvector4f *save_eyeptr;
    GLvector4f *save_clipptr;
    GLvector4f *save_ndcptr;
+
+   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE (t_reuse.h): which draw's outputs
+    * the store holds (reuse.have / reuse.key), the pointers the last compute
+    * left in the VB (even when it ended early), and the clip codes as the clip
+    * test left them - the clipper ORs plane bits into the codes of the
+    * vertices it visits (t_vb_cliptmp.h POLY_CLIP), so a reused draw gets
+    * them back from this copy */
+   struct tnlr_store reuse;
+   GLvector4f *reuse_eyeptr;
+   GLvector4f *reuse_clipptr;
+   GLvector4f *reuse_ndcptr;
+   GLubyte *reuse_codes;
 };
+
+/* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: t_array_api.c sets the mode and owns
+ * the counters (t_reuse.h TNLR_N_*) */
+extern int tnl_reuse_mode;
+extern unsigned long tnl_reuse_n[TNLR_N_NUM];
+
+/* the recent-key table behind TNLR_N_RECENT (a statistic only: what a
+ * multi-entry cache - r07 T4b - would have served) */
+static GLuint tnlr_recent[1024];
 
 #define VERTEX_STAGE_DATA(stage) ((struct vertex_stage_data *)stage->privatePtr)
 
@@ -127,6 +148,65 @@ static void (*(usercliptab[5]))( GLcontext *,
 
 
 
+/* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: this run's key equals the key of what
+ * the store holds (t_reuse.h tnlr_hit), so its outputs are the bits a compute
+ * would produce again: leave every VB pointer and mask as the compute below
+ * leaves them, with the clip codes as the clip test left them. */
+static GLboolean tnlr_replay( GLcontext *ctx,
+			      struct vertex_stage_data *store,
+			      struct vertex_buffer *VB )
+{
+   if (ctx->_NeedEyeCoords)
+      VB->EyePtr = store->reuse_eyeptr;
+   VB->ClipPtr = store->reuse_clipptr;
+   VB->NdcPtr = store->reuse_ndcptr;
+
+   if (store->andmask)
+      return GL_FALSE;
+
+   _mesa_memcpy(store->clipmask, store->reuse_codes, VB->Count);
+   VB->ClipAndMask = store->andmask;
+   VB->ClipOrMask = store->ormask;
+   VB->ClipMask = store->clipmask;
+
+   store->save_eyeptr = VB->EyePtr;
+   store->save_clipptr = VB->ClipPtr;
+   store->save_ndcptr = VB->NdcPtr;
+   return GL_TRUE;
+}
+
+/* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: the store is about to be computed -
+ * record which draw's outputs it will hold (an unkeyed draw: none), and count.
+ * The copies it needs are made on first use; without them nothing is kept. */
+static void tnlr_note_compute( TNLcontext *tnl,
+			       struct vertex_stage_data *store )
+{
+   const struct tnlr_pending *p = &tnl->reuse;
+   GLuint size = tnl->vb.Size;
+
+   if (p->armed) {
+      if (!store->reuse_codes)
+	 store->reuse_codes = (GLubyte *) ALIGN_MALLOC(sizeof(GLubyte) * size, 32);
+      if (p->key.gathered && !store->reuse.src) {
+	 store->reuse.src = (GLuint *) MALLOC(sizeof(GLuint) * size);
+	 store->reuse.srcsize = store->reuse.src ? size : 0;
+      }
+   }
+   if (p->armed && store->reuse_codes) {
+      GLuint h = tnlr_stat_hash(&p->key, p->src);
+      tnl_reuse_n[TNLR_N_MISS]++;
+      if (tnlr_recent[h & 1023] == h) {
+	 tnl_reuse_n[TNLR_N_RECENT]++;
+	 tnl_reuse_n[TNLR_N_RECENTV] += p->key.count;
+      }
+      tnlr_recent[h & 1023] = h;
+      tnlr_record(p, &store->reuse);
+   }
+   else
+      store->reuse.have = 0;
+}
+
+
 static GLboolean run_vertex_stage( GLcontext *ctx,
 				   struct tnl_pipeline_stage *stage )
 {
@@ -137,6 +217,19 @@ static GLboolean run_vertex_stage( GLcontext *ctx,
    ASSERT(!ctx->VertexProgram._Enabled);
 
    if (stage->changed_inputs) {
+
+      /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE (t_reuse.h): the same vertices
+       * transformed the same way as the draw whose outputs the store holds -
+       * hand those on. The stage still reports its outputs as changed, so
+       * every later stage and the driver's emit run as they would. */
+      if (tnl_reuse_mode > 0) {
+	 if (tnlr_hit(&tnl->reuse, &store->reuse)) {
+	    tnl_reuse_n[TNLR_N_HIT]++;
+	    tnl_reuse_n[TNLR_N_HITVERTS] += VB->Count;
+	    return tnlr_replay(ctx, store, VB);
+	 }
+	 tnlr_note_compute(tnl, store);
+      }
 
       if (ctx->_NeedEyeCoords) {
 	 /* Separate modelview transformation:
@@ -217,6 +310,13 @@ static GLboolean run_vertex_stage( GLcontext *ctx,
                                                &store->andmask );
       }
 
+      /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: what tnlr_replay restores */
+      if (store->reuse.have) {
+	 store->reuse_eyeptr = VB->EyePtr;
+	 store->reuse_clipptr = VB->ClipPtr;
+	 store->reuse_ndcptr = VB->NdcPtr;
+      }
+
       if (store->andmask)
 	 return GL_FALSE;
 
@@ -242,6 +342,11 @@ static GLboolean run_vertex_stage( GLcontext *ctx,
       store->save_eyeptr = VB->EyePtr;
       store->save_clipptr = VB->ClipPtr;
       store->save_ndcptr = VB->NdcPtr;
+
+      /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: the clip codes before the
+       * clipper touches them */
+      if (store->reuse.have)
+	 _mesa_memcpy(store->reuse_codes, store->clipmask, VB->Count);
    }
    else {
       /* Replay the sideeffects.
@@ -304,6 +409,10 @@ static void dtr( struct tnl_pipeline_stage *stage )
       _mesa_vector4f_free( &store->clip );
       _mesa_vector4f_free( &store->proj );
       ALIGN_FREE( store->clipmask );
+      if (store->reuse_codes)             /* [retro3dfx 0.1.94] */
+	 ALIGN_FREE( store->reuse_codes );
+      if (store->reuse.src)
+	 FREE( store->reuse.src );
       FREE(store);
       stage->privatePtr = NULL;
       stage->run = init_vertex_stage;

@@ -935,6 +935,7 @@ extern float fxaalb_cur;     /* RETROGL_AA_LOD_BIAS: the bias forced under AA (0
 extern int fxaalb_known;
 extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern int fxtnlc_known;     /* RETROGL_TNL_COMPACT held a known word (tnl_compact_mode) */
+extern int fxtnlr_known;     /* [0.1.94] RETROGL_TNL_REUSE held a known word (tnl_reuse_mode) */
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */

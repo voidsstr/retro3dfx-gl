@@ -464,8 +464,15 @@ fxDoom3ReadSwitches(void)
       extern int tnl_compact_mode;
       tnl_compact_mode = fxdm_onoff(getenv("RETROGL_TNL_COMPACT"), &fxtnlc_known);
    }
+   /* [retro3dfx 0.1.94] tnl/t_reuse.h: the transformed positions of one draw
+    * reused by the next draw of the same vertices with the same transform */
+   {
+      extern int tnl_reuse_mode;
+      tnl_reuse_mode = tnlr_mode(getenv("RETROGL_TNL_REUSE"), &fxtnlr_known);
+   }
 }
 int fxtnlc_known = 1;
+int fxtnlr_known = 1;   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE held a known word */
 
 /* A table type change (DOT3 palette 6666 <-> the real table) changes how
  * Glide reads a P_8 texture, and Glide decides that at grTexSource time

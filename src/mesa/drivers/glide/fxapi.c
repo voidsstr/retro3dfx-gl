@@ -44,6 +44,7 @@
 #include "fxdrv.h"
 #include "fxrlog.h"   /* [retro3dfx] C:\retrogl.log context-creation tracer */
 #include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
+#include "tnl/t_reuse.h" /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE counters (TNLR_N_*) */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -918,6 +919,19 @@ fxMesaCreateContext(GLuint win,
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
+ /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE */
+ {
+    extern int tnl_reuse_mode;
+    rgl_log("tnl reuse: RETROGL_TNL_REUSE=%d%s - %s (tnl/t_reuse.h)",
+            tnl_reuse_mode > 0,
+            fxtnlr_known ? "" : " [unknown value: the default (0) applies]",
+            tnl_reuse_mode > 0
+            ? "a draw that transforms the same buffer-object vertices with the same "
+              "transform, clip planes and viewport as the draw before it reuses that "
+              "draw's clip coordinates, projected coordinates and clip codes (exact: "
+              "the same bits); everything after the transform runs as before"
+            : "every draw transforms its vertices (0.1.93's path)");
+ }
  rgl_log("aa lod bias: RETROGL_AA_LOD_BIAS=%g%s - this context renders %d sample(s): %s",
          (double) fxaalb_cur, fxaalb_known ? "" : " [unknown value: none applies]",
          (int) fxMesa->fsaa,
@@ -925,20 +939,29 @@ fxMesaCreateContext(GLuint win,
          : (fxMesa->fsaa > 1 && fxaalb_cur != 0.0f) ? "forced at every texture setup"
          : "no bias forced");
  {
+    /* [retro3dfx 0.1.94] a marker that does not fit starts the next "caps:"
+     * line: the table passed 1024 bytes in 0.1.93 and its tail (the
+     * RETROGL_TNL_* markers) was dropped from the log without a word */
     int ci;
     char caps[1024];
     size_t used = 0;
     caps[0] = '\0';
     for (ci = 0; rgl_caps[ci]; ci++) {
        size_t n = strlen(rgl_caps[ci]);
-       if (used + n + 2 >= sizeof(caps))
-          break;
+       if (used && used + n + 2 >= sizeof(caps)) {
+          rgl_log("caps: %s", caps);
+          used = 0;
+          caps[0] = '\0';
+       }
+       if (n + 1 >= sizeof(caps))
+          continue;
        if (used)
           caps[used++] = ' ';
        memcpy(caps + used, rgl_caps[ci], n + 1);
        used += n;
     }
-    rgl_log("caps: %s", caps);
+    if (used)
+       rgl_log("caps: %s", caps);
  }
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
@@ -1333,6 +1356,23 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  tnl_compact_n[0], tnl_compact_n[1], tnl_compact_n[2],
                  tnl_compact_n[4], tnl_compact_n[3], tnl_compact_idx, tnl_compact_uniq,
                  tnl_compact_range);
+   }
+   /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE */
+   {
+      extern int tnl_reuse_mode;
+      extern unsigned long tnl_reuse_n[TNLR_N_NUM];
+      if (tnl_reuse_mode > 0)
+         rgl_log("tnl reuse totals: RETROGL_TNL_REUSE=1 - %lu draw(s) keyed: %lu reused the "
+                 "draw before's transformed positions (%lu vertices not transformed again), "
+                 "%lu transformed (a new key), the rest dropped before the transform (the "
+                 "RETROGL_DOT3/CUBEMAP skips); not keyed: %lu with positions in client memory, "
+                 "%lu other (mapped buffer, vertex program, no position array, size); a "
+                 "1024-slot table of recent keys held %lu of the transformed ones (%lu "
+                 "vertices) - what a multi-entry cache could add (research r07 T4b)",
+                 tnl_reuse_n[TNLR_N_ARMED], tnl_reuse_n[TNLR_N_HIT],
+                 tnl_reuse_n[TNLR_N_HITVERTS], tnl_reuse_n[TNLR_N_MISS],
+                 tnl_reuse_n[TNLR_N_CLIENT], tnl_reuse_n[TNLR_N_OTHER],
+                 tnl_reuse_n[TNLR_N_RECENT], tnl_reuse_n[TNLR_N_RECENTV]);
    }
    /* [retro3dfx 0.1.93] fxdoom3.h */
    if (fxem_scope || fxzb_states)
