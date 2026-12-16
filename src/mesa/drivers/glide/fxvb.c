@@ -754,6 +754,14 @@ void fxChooseVertexState( GLcontext *ctx )
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    fxMesaContext fxMesa = FX_CONTEXT( ctx );
    GLuint ind = SETUP_XYZW|SETUP_RGBA;
+   /* [0.1.93-fix] fxdoom3.h fxd3_emit_units: a DOT3 draw consumes unit 1
+    * (its light vectors are read on the CPU), so the card's TMU must sample
+    * unit 0's normal map with unit 0's own st; a per-vertex DOT3 draw is
+    * untextured. d3state is current here: both callers (fxRunPipeline,
+    * fxCheckIsInHardware) run fx_check_IsInHardware first. */
+   GLuint units = fxd3_emit_units(ctx->Texture._EnabledUnits,
+                                  fxMesa->d3state == FXD3S_DOT3,
+                                  fxMesa->d3state == FXD3S_DOT3V);
 
    if (fxMesa->snapVertices)
       ind |= SETUP_SNAP;
@@ -761,15 +769,15 @@ void fxChooseVertexState( GLcontext *ctx )
    fxMesa->tmu_source[0] = 0;
    fxMesa->tmu_source[1] = 1;
 
-   if (ctx->Texture._EnabledUnits & 0x2) {
-      if (ctx->Texture._EnabledUnits & 0x1) {
+   if (units & 0x2) {
+      if (units & 0x1) {
 	 ind |= SETUP_TMU1;
       }
       ind |= SETUP_TMU0;
       fxMesa->tmu_source[0] = 1;
       fxMesa->tmu_source[1] = 0;
    }
-   else if (ctx->Texture._EnabledUnits & 0x1) {
+   else if (units & 0x1) {
       ind |= SETUP_TMU0;
    }
 
