@@ -575,8 +575,21 @@ struct tfxMesaContext
    GLuint d3state;
    GLuint d3why;		/* FXD3S_SKIP: 1 RETROGL_DOT3=skip, 2 DOT3 on an
 				 * unpaletted texture, 3 another cube/DOT3 use,
-				 * 4 [0.1.94] a DOT3 state the emulation does
-				 * not reproduce (fxdoom3.h fxd3_state_served) */
+				 * [0.1.94] RETROGL_CUBEMAP=face: 4 the cube's
+				 * faces are not all stored, 5 software needed
+				 * for another reason, 6 a paletted cube with
+				 * the shared palette off; 7 a DOT3 state the
+				 * emulation does not reproduce (fxdoom3.h
+				 * fxd3_state_served) - FXD3_WHY_* below, one
+				 * counter each (fxtris.c fxRunPipeline) */
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): cfUnit = the GL unit
+    * whose cube an FXD3S_CUBE draw samples; cfRasterOK = fxDDChooseRenderState
+    * could route its triangles to the face binner (no flat shading, two-sided
+    * lighting, software offset, unfilled or stippled/smooth polygons);
+    * cfFaceSetup = a face's texture setup is running (fxSetupTextureFace) */
+   GLint cfUnit;
+   GLboolean cfRasterOK;
+   GLboolean cfFaceSetup;
    GLboolean d3palInHw;
    GLuint d3palKey;
    const void *d3palSrc;
@@ -945,6 +958,17 @@ extern int TDFX_DEBUG;
 #define FXD3S_SKIP 2
 #define FXD3S_DOT3V 3   /* RETROGL_DOT3=vertex on an UNPALETTED normal map: the
                          * per-vertex term alone, drawn untextured */
+#define FXD3S_CUBE 4    /* [0.1.94] RETROGL_CUBEMAP=face: a cube sampled any other
+                         * way, drawn face by face (fxcube.c) */
+#define FXD3_WHY_CF_NOTREADY 4
+#define FXD3_WHY_CF_SOFT     5
+#define FXD3_WHY_CF_PALETTE  6   /* a paletted cube, shared palette off (fxcf_palette_ok) */
+/* [0.1.94] a DOT3 state the emulation does not reproduce (fxdoom3.h
+ * fxd3_state_served, the auditfix group). Its own code: the auditfix and
+ * cube tracks both took 4, and a shared code counted one reason as the other */
+#define FXD3_WHY_D3_UNSERVED 7
+/* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
+#define FX_CUBE_BIT 0x20
 #define FXD3_KEY_VALID 0x1000000u
 extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
 extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
@@ -957,6 +981,10 @@ extern int fxtnlr_known;     /* [0.1.94] RETROGL_TNL_REUSE held a known word (tn
 extern int fxtnlr_cfg;       /* [0.1.94] RETROGL_TNL_REUSE's value (t_reuse.h TNLR_*) before the scope */
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
+/* [0.1.94] cube faces given storage without texels (zeroed, for their sub-images),
+ * cube texture objects freed (0.1.93 leaked every one), d3state changes that
+ * raised the texture setup themselves (fxCheckIsInHardware) */
+extern unsigned long fxcm_nulls, fxcm_freed, fxd3_resetups;
 extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */
 extern void fxcmForget(const struct gl_texture_object *cube);
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
@@ -977,6 +1005,34 @@ extern void fxs2ProgramForPrim(GLcontext *ctx);
 extern void fxSetupZBias(GLcontext *ctx);
 extern void fxs2ProgramFace(GLcontext *ctx, GLint f);
 extern void fxShadowInvalidateTexSource(void);
+
+/* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.h decisions, fxcube.c
+ * driver; the counters for the totals line, fxapi.c) */
+extern unsigned long fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces;
+extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_levels, fxcf_stale;
+extern unsigned long fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost;
+extern unsigned long fxcf_layout, fxcf_paletted;
+extern GLboolean fxcfReady(GLcontext *ctx, GLuint unit);
+extern void fxcfInstallRender(GLcontext *ctx);
+extern void fxcfRenderStart(GLcontext *ctx);
+extern void fxcfRenderFinish(GLcontext *ctx);
+extern void fxcfTexImage(GLcontext *ctx, struct gl_texture_object *cube, GLenum target,
+                         GLint level, GLint internalFormat, GLint width, GLint height,
+                         GLint border, GLenum format, GLenum type, const GLvoid *pixels,
+                         const struct gl_pixelstore_attrib *packing);
+extern void fxcfCompressedTexImage(GLcontext *ctx, struct gl_texture_object *cube,
+                                   GLenum target, GLint level, GLint internalFormat,
+                                   GLsizei width, GLsizei height, GLint border,
+                                   GLsizei imageSize, const GLvoid *data);
+extern void fxcfTexSubImage(GLcontext *ctx, struct gl_texture_object *cube, GLenum target,
+                            GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+                            GLsizei height, GLenum format, GLenum type,
+                            const GLvoid *pixels, const struct gl_pixelstore_attrib *packing);
+extern void fxcfCompressedTexSubImage(GLcontext *ctx, struct gl_texture_object *cube,
+                                      GLenum target, GLint level);
+extern void fxcfCubeDeleted(GLcontext *ctx, struct gl_texture_object *cube);
+extern void fxcfFreeAll(GLcontext *ctx);
+extern void fxSetupTextureFace(GLcontext *ctx, GLuint unit, struct gl_texture_object *face);
 
 /* [retro3dfx] 0.1.67 fxprof.c: opt-in render-thread sampler (RETROGL_PROF) */
 extern void fxProfStart(void);

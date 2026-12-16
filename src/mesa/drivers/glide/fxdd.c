@@ -43,6 +43,7 @@
 #include "image.h"
 #include "mtypes.h"
 #include "fxdrv.h"
+#include "fxcube.h"   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face decisions */
 #include "get.h"
 #include "enums.h"
 #include "extensions.h"
@@ -1654,7 +1655,7 @@ fxDDFinish(GLcontext * ctx)
  * update (.124, 2026-10-02). GL_VERSION keeps Mesa's own answer first
  * ("1.2 Mesa 6.2.2"), so a game that parses the leading major.minor reads
  * what it always read. The build script refreshes the tag in this one line. */
-static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.93]";
+static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.94]";
 
 /* KW: Put the word Mesa in the render string because quakeworld
  * checks for this rather than doing a glGet(GL_MAX_TEXTURE_SIZE).
@@ -1780,6 +1781,9 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    fxMesa->s2cullOverride = -1;
    fxMesa->s2split = GL_FALSE;
    fxMesa->d3state = FXD3S_NONE;
+   fxMesa->cfUnit = 0;              /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face */
+   fxMesa->cfRasterOK = GL_FALSE;
+   fxMesa->cfFaceSetup = GL_FALSE;
    fxMesa->d3palInHw = GL_FALSE;
    fxMesa->d3palKey = 0;
    fxMesa->d3palSrc = NULL;
@@ -1904,6 +1908,9 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
 void
 fxDDDestroyFxMesaContext(fxMesaContext fxMesa)
 {
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face textures go
+    * while the shared texture list is whole (fxcube.c fxcfFreeAll) */
+   fxcfFreeAll(fxMesa->glCtx);
    _swsetup_DestroyContext(fxMesa->glCtx);
    _tnl_DestroyContext(fxMesa->glCtx);
    _ac_DestroyContext(fxMesa->glCtx);
@@ -2113,13 +2120,28 @@ fxd3_unit_doom3_dot3(const struct gl_texture_unit *u)
        && c->ScaleShiftRGB == 0;
 }
 
+/* [retro3dfx 0.1.94] what a unit holds, for fxcube.h fxcf_cube_unit */
+static int
+fxcf_unit_kind(const struct gl_texture_unit *u)
+{
+   if (!u->_ReallyEnabled)
+      return FXCF_U_OFF;
+   if (u->_ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT|TEXTURE_CUBE_BIT))
+      return FXCF_U_OTHER;
+   if (u->_ReallyEnabled & TEXTURE_CUBE_BIT)
+      return FXCF_U_CUBE;
+   return FXCF_U_PLAIN;
+}
+
 /* What a state that enables a cube map or a DOT3 combine becomes: FXD3S_DOT3
- * (the DOOM 3 bump pass, drawn with a palette), FXD3S_SKIP (dropped before
- * T&L, *why = the reason) or FXD3S_NONE (outside the emulation's scope: the
- * old software fallback). */
+ * (the DOOM 3 bump pass, drawn with a palette), FXD3S_CUBE ([0.1.94]
+ * RETROGL_CUBEMAP=face: drawn face by face), FXD3S_SKIP (dropped before T&L,
+ * *why = the reason) or FXD3S_NONE (outside the emulation's scope: the old
+ * software fallback). */
 static GLuint
 fxd3_classify(GLcontext *ctx, GLuint *why)
 {
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
    const struct gl_texture_unit *u0 = &ctx->Texture.Unit[0];
    const struct gl_texture_unit *u1 = &ctx->Texture.Unit[1];
 
@@ -2144,7 +2166,7 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
                              ctx->Color.ColorMask[RCOMP] || ctx->Color.ColorMask[GCOMP]
                              || ctx->Color.ColorMask[BCOMP],
                              ctx->Light.Enabled)) {
-         *why = 4;
+         *why = FXD3_WHY_D3_UNSERVED;
          return FXD3S_SKIP;
       }
       if (img && img->Format == GL_COLOR_INDEX)
@@ -2157,6 +2179,34 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
          return FXD3S_DOT3V;
       *why = 2;
       return FXD3S_SKIP;
+   }
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): a cube sampled any
+    * other way - a sky, a reflection - is drawn on the card face by face, when
+    * one unit holds it, the other nothing or a 1D/2D texture, and all six
+    * faces are stored. Not with the two-sided stencil walk or the colour-sum
+    * pass: the binner draws once, at the render finish. */
+   if (fxcm_mode_cur == FXCM_FACE) {
+      int unit = fxcf_cube_unit(fxcf_unit_kind(u0), fxcf_unit_kind(u1),
+                                fxd3_unit_dot3(u0), fxd3_unit_dot3(u1),
+                                fxMesa->haveTwoTMUs);
+      if (unit >= 0 && !fxMesa->s2split && !NEED_SECONDARY_COLOR(ctx)) {
+         /* a paletted cube: its faces do not carry its palette (fxcube.h
+          * fxcf_palette_ok) - complete (_ReallyEnabled), so its base image is there */
+         const struct gl_texture_object *ct = ctx->Texture.Unit[unit]._Current;
+         const struct gl_texture_image *cb =
+            (ct && ct->BaseLevel >= 0 && ct->BaseLevel < MAX_TEXTURE_LEVELS)
+            ? ct->Image[0][ct->BaseLevel] : NULL;
+         if (!fxcf_palette_ok(cb && cb->Format == GL_COLOR_INDEX, ctx->Texture.SharedPalette)) {
+            *why = FXD3_WHY_CF_PALETTE;
+            return FXD3S_SKIP;
+         }
+         if (fxcfReady(ctx, (GLuint) unit)) {
+            fxMesa->cfUnit = unit;
+            return FXD3S_CUBE;
+         }
+         *why = FXD3_WHY_CF_NOTREADY;
+         return FXD3S_SKIP;
+      }
    }
    *why = 3;
    return FXD3S_SKIP;
@@ -2310,7 +2360,10 @@ fx_check_IsInHardware(GLcontext * ctx)
    /* Unsupported texture/multitexture cases */
 
    /* we can only do 1D/2D textures */
-   if (ctx->Texture.Unit[0]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw's cube unit is
+    * drawn through six 2D textures (fxcube.c) */
+   if ((ctx->Texture.Unit[0]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
+       && !(fxMesa->d3state == FXD3S_CUBE && fxMesa->cfUnit == 0))
       return FX_FALLBACK_TEXTURE_MAP;
 
    /* [retro3dfx 0.1.94] a GL_ADD_SIGNED of two ONE_MINUS operands scaled by 2
@@ -2326,6 +2379,7 @@ fx_check_IsInHardware(GLcontext * ctx)
    if (fxMesa->haveTwoTMUs) {
       /* [retro3dfx 0.1.93] a DOT3 draw's cube unit is consumed by the palette */
       if (fxMesa->d3state != FXD3S_DOT3 && fxMesa->d3state != FXD3S_DOT3V
+          && !(fxMesa->d3state == FXD3S_CUBE && fxMesa->cfUnit == 1)
           && (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT)))
 	 return FX_FALLBACK_TEXTURE_MAP;
 
@@ -2339,7 +2393,12 @@ fx_check_IsInHardware(GLcontext * ctx)
 	      ctx->Texture.Unit[0].EnvColor[3] != 1)) {
 	    return FX_FALLBACK_TEXTURE_ENV;
 	 }
-	 if (ctx->Texture.Unit[0]._Current->Image[0][0]->Border > 0)
+	 /* [retro3dfx 0.1.94] the BASE level's border: the one image Mesa's
+	  * completeness test guarantees before it sets _ReallyEnabled. Level 0
+	  * is NULL for a texture whose levels start above it (BaseLevel >= 1) -
+	  * since 0.1.93 a cube can reach here (a DOT3 draw's unit 1, a face
+	  * draw's cube unit), and reading level 0 crashed (the 0.1.93 audit). */
+	 if (ctx->Texture.Unit[0]._Current->Image[0][ctx->Texture.Unit[0]._Current->BaseLevel]->Border > 0)
 	    return FX_FALLBACK_TEXTURE_BORDER;
       }
 
@@ -2347,7 +2406,7 @@ fx_check_IsInHardware(GLcontext * ctx)
          if (fxMesa->type < GR_SSTTYPE_Voodoo2)
 	 if (ctx->Texture.Unit[1].EnvMode == GL_BLEND)
 	    return FX_FALLBACK_TEXTURE_ENV;
-	 if (ctx->Texture.Unit[1]._Current->Image[0][0]->Border > 0)
+	 if (ctx->Texture.Unit[1]._Current->Image[0][ctx->Texture.Unit[1]._Current->BaseLevel]->Border > 0)
 	    return FX_FALLBACK_TEXTURE_BORDER;
       }
 

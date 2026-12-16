@@ -705,6 +705,12 @@ void fxCheckTexSizes( GLcontext *ctx )
 	 }
       }
    }
+
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw's directions and
+    * its binner (fxcube.c) - after the projective switch above, so the clip
+    * interpolation the binner wraps is the one this draw uses */
+   if (fxMesa->d3state == FXD3S_CUBE && (fxMesa->render_index & FX_CUBE_BIT))
+      fxcfRenderStart(ctx);
 }
 
 

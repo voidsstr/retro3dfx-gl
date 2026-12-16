@@ -491,8 +491,30 @@ fxDDTexDel(GLcontext * ctx, struct gl_texture_object *tObj)
    if (fxst_eager > 0)
       fxTMEagerForget(tObj);
 
-   if (!ti)
+   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a cube's hidden face textures
+    * go with it (fxcube.c) */
+   if (fxcm_mode_cur == FXCM_FACE && tObj->Target == GL_TEXTURE_CUBE_MAP_ARB)
+      fxcfCubeDeleted(ctx, tObj);
+
+   /* [retro3dfx 0.1.94] a later object at this address must not inherit the
+    * DOT3 lookups' classification of this one (fxsetup.c fxcm_kind: keyed by
+    * object and name) */
+   fxcmForget(tObj);
+
+   if (!ti) {
+      /* [retro3dfx 0.1.94] no tfxTexInfo: the texture manager never held it -
+       * every cube map (0.1.93 keeps its faces in Mesa's images, fxcmStoreFace,
+       * and gives it none), a default or proxy object, a name never bound.
+       * Mesa has already unlinked it and frees an object only through this
+       * hook (glDeleteTextures, and the shared state at context teardown), so
+       * returning here - as 0.1.93 did - leaked the object, every face image
+       * and every stored face of every deleted cube (DOOM 3 purges its level
+       * cube maps at every map load under com_purgeAll). */
+      if (tObj->Target == GL_TEXTURE_CUBE_MAP_ARB)
+         fxcm_freed++;
+      _mesa_delete_texture_object(ctx, tObj);
       return;
+   }
 
    /* [retro3dfx 0.1.79] QUIT-TRACE: a quit deletes hundreds - the first four,
     * then one in 32, and every one once armed */
@@ -790,8 +812,11 @@ fxTexGetInfo(int w, int h, GrLOD_t * lodlevel, GrAspectRatio_t * ar,
  * memory instead - level BaseLevel only, RGBA8 (Mesa's GLchan RGBA, so Mesa
  * frees it), at most FXCM_MAX_STORED texels a side - for the DOT3 lookups
  * (fxsetup.c fxcm_sample); every other level, and a larger face, keeps only
- * its dimensions, which is all Mesa's completeness test reads. The texture
- * object gets no tfxTexInfo, so the texture manager never sees it. */
+ * its dimensions, which is all Mesa's completeness test reads. [0.1.94] A
+ * level specified without texels gets zeroed storage for the sub-images that
+ * define it, a compressed one keeps its dimensions (fxdoom3.h fxcm_keep). The
+ * texture object gets no tfxTexInfo, so the texture manager never sees it -
+ * and fxDDTexDel frees it itself (0.1.93 leaked every one). */
 static GLboolean
 fxcm_is_face(GLenum target)
 {
@@ -826,6 +851,16 @@ fxcm_store(GLcontext *ctx, struct gl_texture_image *ti,
    default:
       return GL_FALSE;
    }
+   if (!pixels) {
+      /* [0.1.94] specified without texels (glTexImage2D with NULL pixels):
+       * GL leaves them undefined until a sub-image defines them - zeroed, so
+       * the storage is there for glTexSubImage2D / glCopyTexSubImage2D to
+       * land in (fxdoom3.h fxcm_keep) */
+      GLint row;
+      for (row = 0; row < h; row++)
+         _mesa_bzero((GLubyte *) ti->Data + ((y + row) * ti->Width + x) * 4, w * 4);
+      return GL_TRUE;
+   }
    return _mesa_texformat_rgba8888_rev.StoreImage(ctx, 2, ti->Format,
                                                   &_mesa_texformat_rgba8888_rev,
                                                   ti->Data, x, y, 0,
@@ -833,12 +868,14 @@ fxcm_store(GLcontext *ctx, struct gl_texture_image *ti,
                                                   format, type, pixels, packing);
 }
 
+/* compressed = the level came through glCompressedTexImage2D (its texels are
+ * not decoded here) */
 static void
 fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
               GLenum format, GLenum type, const GLvoid *pixels,
               const struct gl_pixelstore_attrib *packing,
               struct gl_texture_object *texObj,
-              struct gl_texture_image *texImage)
+              struct gl_texture_image *texImage, GLboolean compressed)
 {
    fxcmForget(texObj);   /* any (re)specified face changes what fxcm_kind sees */
    texImage->TexFormat = &_mesa_texformat_rgba;
@@ -846,12 +883,18 @@ fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
    texImage->FetchTexelf = texImage->TexFormat->FetchTexel2Df;
    texImage->IsCompressed = GL_FALSE;   /* stored as RGBA, whatever was asked */
    texImage->CompressedSize = 0;
-   if (level != texObj->BaseLevel)
+   /* [0.1.94] fxdoom3.h fxcm_keep: 0.1.93 kept nothing of a face specified
+    * with NULL pixels, so a sub-image filling it later never reached the
+    * lookups (the 0.1.93 audit) - it now gets zeroed storage (TEXELS and ZERO
+    * go on; fxcm_store zeroes when there are no pixels) */
+   switch (fxcm_keep(level, texObj->BaseLevel, width, height, pixels != NULL, compressed)) {
+   case FXCM_KEEP_BIG:
+      fxcm_big++;
       return;
-   if (width > FXCM_MAX_STORED || height > FXCM_MAX_STORED || !pixels) {
-      if (pixels)
-         fxcm_big++;
+   case FXCM_KEEP_DIMS:
       return;
+   default:
+      break;
    }
    texImage->Data = MESA_PBUFFER_ALLOC(width * height * 4);
    if (!texImage->Data) {
@@ -864,7 +907,10 @@ fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
       texImage->Data = NULL;
       return;
    }
-   fxcm_faces++;
+   if (pixels)
+      fxcm_faces++;
+   else
+      fxcm_nulls++;
 }
 
 static GLboolean
@@ -1817,7 +1863,12 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    /* [retro3dfx 0.1.93] RETROGL_CUBEMAP: a cube face stays in system memory */
    if (fxcm_is_face(target)) {
       fxcmStoreFace(ctx, level, width, height, format, type, pixels, packing,
-                    texObj, texImage);
+                    texObj, texImage, GL_FALSE);
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: and into the face's hidden 2D
+       * texture, which a face draw samples (fxcube.c) */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfTexImage(ctx, texObj, target, level, internalFormat, width, height,
+                      border, format, type, pixels, packing);
       return;
    }
 
@@ -2070,6 +2121,10 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
          fxcm_store(ctx, texImage, xoffset, yoffset, width, height,
                     format, type, pixels, packing);
       }
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: and the hidden face texture */
+      if (fxcm_mode_cur == FXCM_FACE && pixels)
+         fxcfTexSubImage(ctx, texObj, target, level, xoffset, yoffset, width,
+                         height, format, type, pixels, packing);
       return;
    }
 
@@ -2212,7 +2267,12 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
     * dimensions only (DOOM 3 sends its cube faces as plain images) */
    if (fxcm_is_face(target)) {
       fxcmStoreFace(ctx, level, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
-                    NULL, NULL, texObj, texImage);
+                    NULL, NULL, texObj, texImage, GL_TRUE);
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the compressed level into the
+       * face's hidden 2D texture, as it came (fxcube.c) */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfCompressedTexImage(ctx, texObj, target, level, internalFormat,
+                                width, height, border, imageSize, data);
       return;
    }
 
@@ -2355,8 +2415,13 @@ fxDDCompressedTexSubImage2D( GLcontext *ctx, GLenum target,
        fprintf(stderr, "fxDDCompressedTexSubImage2D: id=%d\n", texObj->Name);
    }
 
-   if (fxcm_is_face(target))      /* [retro3dfx 0.1.93] nothing stored to update */
+   if (fxcm_is_face(target)) {    /* [retro3dfx 0.1.93] nothing stored to update */
+      /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face texture
+       * cannot follow - its face draws drop until the level comes again */
+      if (fxcm_mode_cur == FXCM_FACE)
+         fxcfCompressedTexSubImage(ctx, texObj, target, level);
       return;
+   }
 
    ti = fxTMGetTexInfo(texObj);
    assert(ti);
