@@ -792,6 +792,40 @@ fxcm_is_face(GLenum target)
        && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_ARB;
 }
 
+/* [0.1.93-fix] Store (part of) a cube face as R,G,B,A bytes, whatever its
+ * base format. The face's TexFormat is _mesa_texformat_rgba (GLchan RGBA =
+ * bytes R,G,B,A, CHAN_BITS 8), but that format's StoreImage
+ * (_mesa_texstore_rgba) copies components_in_format(base) bytes per texel of
+ * a temporary image it has already expanded to four: a GL_RGB8 face - DOOM
+ * 3's 32x32 normalisation cube in every configuration, and its 2x2 ambient
+ * cube under image_useNormalCompression 1 - was squashed into 3/4 of each row
+ * and the last quarter never written (the 0.1.93 audit, verified), so the
+ * per-vertex light term and the palette's light texel read misplaced or
+ * uninitialised texels and fxcm_kind could never tell either cube. Mesa's
+ * 32-bit store into rgba8888_rev expands every colour base the GL way (RGB:
+ * A=1; L: LLL1; A: 000A; I: IIII; LA: LLLA) into the same byte layout and
+ * honours the offsets and the row stride. Any other base keeps dimensions
+ * only (GL_FALSE). */
+static GLboolean
+fxcm_store(GLcontext *ctx, struct gl_texture_image *ti,
+           GLint x, GLint y, GLint w, GLint h,
+           GLenum format, GLenum type, const GLvoid *pixels,
+           const struct gl_pixelstore_attrib *packing)
+{
+   switch (ti->Format) {
+   case GL_RGBA: case GL_RGB: case GL_LUMINANCE: case GL_LUMINANCE_ALPHA:
+   case GL_ALPHA: case GL_INTENSITY:
+      break;
+   default:
+      return GL_FALSE;
+   }
+   return _mesa_texformat_rgba8888_rev.StoreImage(ctx, 2, ti->Format,
+                                                  &_mesa_texformat_rgba8888_rev,
+                                                  ti->Data, x, y, 0,
+                                                  ti->Width * 4, 0, w, h, 1,
+                                                  format, type, pixels, packing);
+}
+
 static void
 fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
               GLenum format, GLenum type, const GLvoid *pixels,
@@ -799,6 +833,7 @@ fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
               struct gl_texture_object *texObj,
               struct gl_texture_image *texImage)
 {
+   fxcmForget(texObj);   /* any (re)specified face changes what fxcm_kind sees */
    texImage->TexFormat = &_mesa_texformat_rgba;
    texImage->FetchTexelc = texImage->TexFormat->FetchTexel2D;
    texImage->FetchTexelf = texImage->TexFormat->FetchTexel2Df;
@@ -816,11 +851,8 @@ fxcmStoreFace(GLcontext *ctx, GLint level, GLint width, GLint height,
       _mesa_error(ctx, GL_OUT_OF_MEMORY, "glTexImage2D(cube face)");
       return;
    }
-   if (!texImage->TexFormat->StoreImage(ctx, 2, texImage->Format,
-                                        texImage->TexFormat, texImage->Data,
-                                        0, 0, 0, width * 4, 0,
-                                        width, height, 1,
-                                        format, type, pixels, packing)) {
+   if (!fxcm_store(ctx, texImage, 0, 0, width, height,
+                   format, type, pixels, packing)) {
       MESA_PBUFFER_FREE(texImage->Data);
       texImage->Data = NULL;
       return;
@@ -2026,13 +2058,11 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
 
    /* [retro3dfx 0.1.93] RETROGL_CUBEMAP: update the stored face, if any */
    if (fxcm_is_face(target)) {
-      if (texImage->Data && texImage->TexFormat == &_mesa_texformat_rgba && pixels)
-         texImage->TexFormat->StoreImage(ctx, 2, texImage->Format,
-                                         texImage->TexFormat, texImage->Data,
-                                         xoffset, yoffset, 0,
-                                         texImage->Width * 4, 0,
-                                         width, height, 1,
-                                         format, type, pixels, packing);
+      if (texImage->Data && texImage->TexFormat == &_mesa_texformat_rgba && pixels) {
+         fxcmForget(texObj);
+         fxcm_store(ctx, texImage, xoffset, yoffset, width, height,
+                    format, type, pixels, packing);
+      }
       return;
    }
 

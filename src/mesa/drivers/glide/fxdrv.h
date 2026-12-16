@@ -937,6 +937,8 @@ extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern int fxtnlc_known;     /* RETROGL_TNL_COMPACT held a known word (tnl_compact_mode) */
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
+extern unsigned long fxcm_kinds[3];   /* cube objects classified: per-vertex, normalisation, one colour */
+extern void fxcmForget(const struct gl_texture_object *cube);
 extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);

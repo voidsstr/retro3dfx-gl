@@ -1340,11 +1340,14 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "palette (no usable light), %lu dropped by RETROGL_DOT3=skip, %lu dropped "
               "(normal map not paletted: set image_useNormalCompression 1), %lu drawn with the "
               "per-vertex term alone (an unpaletted normal map, vertex mode); cube faces stored "
-              "%lu (%lu too large, dimensions only), %lu cube draw(s) dropped; two-sided "
+              "%lu (%lu too large, dimensions only), cube objects classified %lu "
+              "normalisation / %lu one colour / %lu per-vertex lookup, %lu cube draw(s) "
+              "dropped; two-sided "
               "stencil draws %lu walked twice over one transform, %lu state(s) sent to "
               "software; constant polygon offsets in hardware: %lu state(s)",
               fxd3_draws, fxd3_pals, fxd3_noL, fxd3_skipped, fxd3_nopal, fxd3_vonly,
-              fxcm_faces, fxcm_big, fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
+              fxcm_faces, fxcm_big, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
+              fxcm_skipped, fxs2_draws, fxs2_soft, fxzb_states);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

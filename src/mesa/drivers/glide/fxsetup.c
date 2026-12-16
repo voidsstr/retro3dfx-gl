@@ -595,6 +595,20 @@ static GLuint fxcm_kind_name[4];
 static GLubyte fxcm_kind_val[4];
 static int fxcm_kind_next;
 
+unsigned long fxcm_kinds[3];  /* cube objects classified: [FXCM_KIND_ANY], [_NORM], [_CONST] */
+
+/* [0.1.93-fix] A face of this cube was (re)stored: drop its classification,
+ * so the next draw samples the new faces (the cache is keyed by object and
+ * name, which an in-place re-specification keeps). */
+void
+fxcmForget(const struct gl_texture_object *cube)
+{
+   int i;
+   for (i = 0; i < 4; i++)
+      if (fxcm_kind_obj[i] == cube)
+         fxcm_kind_obj[i] = NULL;
+}
+
 static int
 fxcm_kind(const struct gl_texture_object *cube)
 {
@@ -627,6 +641,7 @@ fxcm_kind(const struct gl_texture_object *cube)
    fxcm_kind_obj[i] = cube;
    fxcm_kind_name[i] = cube->Name;
    fxcm_kind_val[i] = (GLubyte) (norm ? FXCM_KIND_NORM : same ? FXCM_KIND_CONST : FXCM_KIND_ANY);
+   fxcm_kinds[fxcm_kind_val[i]]++;
    return fxcm_kind_val[i];
 }
 
