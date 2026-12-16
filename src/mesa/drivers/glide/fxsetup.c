@@ -509,15 +509,24 @@ fxd3_src_palette(fxMesaContext fxMesa, tfxTexInfo *ti)
                                            : ti->palette.data;
 }
 
+/* the key's bit 25: the draw's light vectors agreed (RETROGL_DOT3=vertex) */
+#define FXD3_KEY_COHERENT 0x2000000u
+
 static void
 fxd3_download(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
 {
    GuTexPalette pal;
-   fxd3_build_palette((const unsigned int *) src, (key >> 16) & 0xff,
-                      (key >> 8) & 0xff, key & 0xff, (unsigned int *) pal.data);
+   if (fxd3_mode_cur == FXD3_VERTEX)
+      fxd3_build_palette_ratio((const unsigned int *) src, (key >> 16) & 0xff,
+                               (key >> 8) & 0xff, key & 0xff,
+                               (key & FXD3_KEY_COHERENT) != 0,
+                               (unsigned int *) pal.data);
+   else
+      fxd3_build_palette((const unsigned int *) src, (key >> 16) & 0xff,
+                         (key >> 8) & 0xff, key & 0xff, (unsigned int *) pal.data);
    fxMesa->Glide.grTexDownloadTableExt(tmu, GR_TEXTABLE_PALETTE_6666_EXT, &pal);
    fxMesa->d3palInHw = GL_TRUE;
-   fxMesa->d3palKey = (key & 0xffffffu) | FXD3_KEY_VALID;
+   fxMesa->d3palKey = (key & (0xffffffu | FXD3_KEY_COHERENT)) | FXD3_KEY_VALID;
    fxMesa->d3palSrc = src;
    fxd3_pals++;
 }
@@ -538,8 +547,9 @@ fxd3_palette_for_setup(GLcontext *ctx, struct gl_texture_object *tObj,
    if (fxMesa->d3state == FXD3S_DOT3 && tObj == ctx->Texture.Unit[0]._Current) {
       const FxU32 *src = fxd3_src_palette(fxMesa, ti);
       /* no light seen yet: +Z, the flat normal's own light */
-      GLuint key = (fxMesa->d3palKey & FXD3_KEY_VALID) ? (fxMesa->d3palKey & 0xffffffu)
-                                                       : 0x8080ffu;
+      GLuint key = (fxMesa->d3palKey & FXD3_KEY_VALID)
+                 ? (fxMesa->d3palKey & (0xffffffu | FXD3_KEY_COHERENT))
+                 : (0x8080ffu | FXD3_KEY_COHERENT);
       if (!(fxMesa->d3palInHw && fxMesa->d3palSrc == src
             && fxMesa->d3palKey == (key | FXD3_KEY_VALID)))
          fxd3_download(fxMesa, tmu, src, key);
@@ -556,10 +566,19 @@ fxd3_palette_for_setup(GLcontext *ctx, struct gl_texture_object *tObj,
    return GL_FALSE;
 }
 
-/* Render start of a DOT3 draw (fxtris.c): the light texel for this draw -
- * the cube texture on unit 1 sampled at the mean direction of the draw's
- * unit-1 texture coordinates (DOOM 3: the per-vertex tangent-space light
- * vectors) - and its palette, downloaded only when that texel changed. */
+/* Render start of a DOT3 draw (fxvb.c fxCheckTexSizes): the light texel for
+ * this draw - the cube texture on unit 1 sampled at the mean direction of the
+ * draw's unit-1 texture coordinates (DOOM 3: the per-vertex tangent-space
+ * light vectors) - and its palette, downloaded only when that texel (or, in
+ * the vertex mode, whether the vectors agree) changed. RETROGL_DOT3=vertex
+ * also puts, per vertex, the flat normal's term with the cube texel at that
+ * vertex's own light vector into the vertex colour's alpha (white RGB: the
+ * pass writes alpha only) - the colour array the emit reads, for this run of
+ * the pipeline only (fxvbtmp.h reads VB->ColorPtr[0] after this). */
+static GLvector4f fxd3_col;
+static GLfloat (*fxd3_col_data)[4];
+static GLuint fxd3_col_size;
+
 void
 fxd3PaletteForDraw(GLcontext *ctx)
 {
@@ -573,19 +592,58 @@ fxd3PaletteForDraw(GLcontext *ctx)
    float d[3];
    GLubyte rgb[3];
    GLuint key;
+   int n, stride;
 
    if (!bump || !bump->DriverData || !cube)
       return;
    ti = fxTMGetTexInfo(bump);
+   stride = tc ? (int) (tc->stride / sizeof(GLfloat)) : 0;
    if (!tc || !tc->data
-       || !fxd3_mean_dir((const float *) tc->data, (int) VB->Count,
-                         (int) (tc->stride / sizeof(GLfloat)), (int) tc->size, d)
+       || !(n = fxd3_mean_dir((const float *) tc->data, (int) VB->Count, stride,
+                              (int) tc->size, d))
        || !fxcm_sample(cube, d, rgb)) {
       fxd3_noL++;
       return;
    }
    fxd3_draws++;
    key = ((GLuint) rgb[0] << 16) | ((GLuint) rgb[1] << 8) | rgb[2];
+
+   if (fxd3_mode_cur == FXD3_VERTEX) {
+      GLuint i, count = VB->Count;
+      const GLfloat *t = (const GLfloat *) tc->data;
+      if (fxd3_coherent(d, n))
+         key |= FXD3_KEY_COHERENT;
+      if (count > fxd3_col_size) {
+         GLuint want = count + 256;
+         GLfloat (*q)[4] = (GLfloat (*)[4]) _mesa_realloc(fxd3_col_data,
+                                                          fxd3_col_size * 4 * sizeof(GLfloat),
+                                                          want * 4 * sizeof(GLfloat));
+         if (q) {
+            fxd3_col_data = q;
+            fxd3_col_size = want;
+         }
+      }
+      if (fxd3_col_data && count <= fxd3_col_size) {
+         for (i = 0; i < count; i++, t += stride) {
+            float v[3];
+            GLubyte lv[3];
+            v[0] = t[0];
+            v[1] = tc->size > 1 ? t[1] : 0.0f;
+            v[2] = tc->size > 2 ? t[2] : 0.0f;
+            fxd3_col_data[i][0] = fxd3_col_data[i][1] = fxd3_col_data[i][2] = 1.0f;
+            fxd3_col_data[i][3] = fxcm_sample(cube, v, lv)
+                                ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
+         }
+         fxd3_col.data = fxd3_col_data;
+         fxd3_col.start = (GLfloat *) fxd3_col_data;
+         fxd3_col.count = count;
+         fxd3_col.stride = 4 * sizeof(GLfloat);
+         fxd3_col.size = 4;
+         fxd3_col.flags = 0;
+         VB->ColorPtr[0] = &fxd3_col;
+      }
+   }
+
    src = fxd3_src_palette(fxMesa, ti);
    if (fxMesa->d3palInHw && fxMesa->d3palSrc == src
        && fxMesa->d3palKey == (key | FXD3_KEY_VALID))

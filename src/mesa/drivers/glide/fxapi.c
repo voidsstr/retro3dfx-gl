@@ -910,8 +910,9 @@ fxMesaCreateContext(GLuint win,
          fxem_scope ? "GETS" : "does not get");
  rgl_log("doom3: RETROGL_DOT3=%s%s RETROGL_CUBEMAP=%s%s RETROGL_STENCIL2S=%d%s%s "
          "RETROGL_ZBIAS=%d%s (fxdoom3.h)",
-         fxd3_mode_cur == FXD3_SKIP ? "skip" : fxd3_mode_cur == FXD3_OFF ? "0" : "draw",
-         fxd3_known ? "" : " [unknown: draw]",
+         fxd3_mode_cur == FXD3_SKIP ? "skip" : fxd3_mode_cur == FXD3_OFF ? "0"
+         : fxd3_mode_cur == FXD3_DRAW ? "draw" : "vertex",
+         fxd3_known ? "" : " [unknown: vertex]",
          fxcm_mode_cur == FXCM_OFF ? "0" : "skip",
          fxcm_known ? "" : " [unknown: skip]",
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
