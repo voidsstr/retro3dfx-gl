@@ -455,6 +455,8 @@ unsigned long fxd3p_built;   /* palettes built */
 unsigned long fxd3p_same;    /* built, not sent: the table held it at 6666 precision (or nodl) */
 unsigned long fxd3p_decodes; /* source palettes decoded (cache misses) */
 unsigned long fxd3p_flats;   /* DOT3 draws with the flat palette (vertex mode, light vectors disagreed) */
+unsigned long fxd3p_flatkept; /* of fxd3p_kept: flat palettes, which 0.1.93 re-sent per light texel */
+unsigned long fxd3p_constL;  /* DOT3 draws with one constant light vector (a stride-0 array) */
 static fxd3p_cache_t fxd3p_cache;
 
 void
@@ -546,11 +548,16 @@ fxd3_download(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
 
 /* [retro3dfx 0.1.94] The DOT3 palette for key (the light texel | in the vertex
  * mode FXD3_KEY_COHERENT) from source table src in the table, if it is not
- * there already. RETROGL_DOT3PAL=0: 0.1.93's check and fxd3_download above,
- * unchanged. Otherwise fxd3pal.h fxd3p_prepare: nothing built when the table
- * holds it by key (a flat palette whatever its light texel and source), else
- * built from the cached decoded normals - bit-exact to fxd3_download's - and
- * sent only when the table does not already hold it at 6666 precision. */
+ * there already. RETROGL_DOT3PAL=0: 0.1.93's check - the key and the table's
+ * address - and fxd3_download above, unchanged but for the generation
+ * (fxd3p_keep with no flat sharing): a source table changed in place or freed
+ * since is not taken for the one the table was built from, which 0.1.93 did
+ * (the 0.1.93 audit: a texture's own palette rewritten by glColorTable keeps
+ * its address, and a freed texture's tfxTexInfo can come back at the same
+ * one). Otherwise fxd3pal.h fxd3p_prepare: nothing built when the table holds
+ * it by key (a flat palette whatever its light texel and source), else built
+ * from the cached decoded normals - bit-exact to fxd3_download's - and sent
+ * only when the table does not already hold it at 6666 precision. */
 static void
 fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
 {
@@ -558,13 +565,14 @@ fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
    int vertex = fxd3_mode_cur == FXD3_VERTEX, decoded, r;
 
    if (fxd3p_mode_cur == FXD3P_REF) {
-      if (fxMesa->d3palInHw && fxMesa->d3palSrc == src
-          && fxMesa->d3palKey == (key | FXD3_KEY_VALID)) {
+      if (fxd3p_keep(fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
+                     fxMesa->d3palGen, key | FXD3_KEY_VALID, src, fxd3p_gen, 0)) {
          fxd3p_kept++;
          return;
       }
       fxd3p_built++;
       fxd3_download(fxMesa, tmu, src, key);
+      fxMesa->d3palGen = fxd3p_gen;
       return;
    }
    r = fxd3p_prepare(fxd3p_mode_cur, vertex, key, (const unsigned int *) src, fxd3p_gen,
@@ -574,6 +582,8 @@ fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
    fxd3p_decodes += decoded;
    if (r == FXD3P_KEEP) {
       fxd3p_kept++;
+      if (fxd3p_flat(key, vertex))
+         fxd3p_flatkept++;   /* 0.1.93 keyed it by its light texel and re-sent it */
       return;
    }
    fxd3p_built++;
@@ -731,45 +741,44 @@ fxd3PaletteForDraw(GLcontext *ctx)
       return;
    }
    fxd3_draws++;
+   if (stride == 0)
+      fxd3p_constL++;   /* [0.1.94] one constant light vector (fxdoom3.h fxd3_mean_dir) */
    key = ((GLuint) rgb[0] << 16) | ((GLuint) rgb[1] << 8) | rgb[2];
 
    if (fxd3_mode_cur == FXD3_VERTEX) {
-      GLuint i, count = VB->Count;
+      GLuint count = VB->Count;
       const GLfloat *t = (const GLfloat *) tc->data;
       if (fxd3_coherent(d, n))
          key |= FXD3_KEY_COHERENT;
       else if (fxMesa->d3state == FXD3S_DOT3)
          fxd3p_flats++;   /* [0.1.94] the flat palette (fxd3pal.h) */
-      if (count > fxd3_col_size) {
-         GLuint want = count + 256;
-         GLfloat (*q)[4] = (GLfloat (*)[4]) _mesa_realloc(fxd3_col_data,
-                                                          fxd3_col_size * 4 * sizeof(GLfloat),
-                                                          want * 4 * sizeof(GLfloat));
-         if (q) {
-            fxd3_col_data = q;
-            fxd3_col_size = want;
-         }
-      }
+      /* [0.1.94] fxd3pal.h fxd3p_col_grow: a new block (R, G, B = 1.0)
+       * before the old one is freed - 0.1.93's _mesa_realloc freed it on a
+       * failed allocation and kept the pointer */
+      fxd3_col_data = (GLfloat (*)[4]) fxd3p_col_grow(fxd3_col_data, &fxd3_col_size, count,
+                                                      256, _mesa_malloc, _mesa_free);
       if (fxd3_col_data && count <= fxd3_col_size) {
          int kind = fxcm_kind(cube);
-         float konst = fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]);
-         for (i = 0; i < count; i++, t += stride) {
-            float v[3], a;
-            GLubyte lv[3];
-            v[0] = t[0];
-            v[1] = tc->size > 1 ? t[1] : 0.0f;
-            v[2] = tc->size > 2 ? t[2] : 0.0f;
-            if (kind == FXCM_KIND_NORM) {
-               float l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-               a = (v[2] > 0.0f && l2 > 1e-12f) ? v[2] / (float) sqrt((double) l2) : 0.0f;
+         /* [0.1.94] the alpha alone (R, G, B hold 1.0 from the allocation),
+          * the size and the kind tested once, not at every vertex
+          * (fxd3pal.h fxd3p_vertex_terms: 0.1.93's values bit for bit) */
+         if (kind == FXCM_KIND_ANY) {
+            GLuint i, size = tc->size, run = stride ? count : 1;
+            for (i = 0; i < run; i++, t += stride) {
+               float v[3];
+               GLubyte lv[3];
+               v[0] = t[0];
+               v[1] = size > 1 ? t[1] : 0.0f;
+               v[2] = size > 2 ? t[2] : 0.0f;
+               fxd3_col_data[i][3] = fxcm_sample(cube, v, lv)
+                                   ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
             }
-            else if (kind == FXCM_KIND_CONST)
-               a = konst;
-            else
-               a = fxcm_sample(cube, v, lv) ? fxd3_vertex_alpha(lv[0], lv[1], lv[2]) : 1.0f;
-            fxd3_col_data[i][0] = fxd3_col_data[i][1] = fxd3_col_data[i][2] = 1.0f;
-            fxd3_col_data[i][3] = a;
+            if (!stride)   /* one constant vector: its term for every vertex */
+               fxd3p_vertex_terms(t, count, 0, 0, 0, fxd3_col_data[0][3], fxd3_col_data);
          }
+         else
+            fxd3p_vertex_terms(t, count, stride, (int) tc->size, kind == FXCM_KIND_NORM,
+                               fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]), fxd3_col_data);
          fxd3_col.data = fxd3_col_data;
          fxd3_col.start = (GLfloat *) fxd3_col_data;
          fxd3_col.count = count;

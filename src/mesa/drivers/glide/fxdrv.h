@@ -567,8 +567,8 @@ struct tfxMesaContext
     * (FXD3S_SKIP). d3palInHw: a DOT3 palette replaced the texture table in
     * hardware (the next ordinary paletted setup puts the real one back);
     * d3palKey/d3palSrc: what that palette was built from (cube texel RGB |
-    * FXD3_KEY_VALID, and the source table); d3palSerial counts global palette
-    * changes. s2pass: the two-sided stencil walk in progress (0 = none);
+    * FXD3_KEY_VALID, and the source table). s2pass: the two-sided stencil
+    * walk in progress (0 = none);
     * s2cullOverride: -1, or the Glide cull mode fxSetupCull uses for
     * triangles during that walk. zbiasLevel: the depth bias programmed
     * (RETROGL_ZBIAS), zbiasValid = 0 until the first program. */
@@ -578,11 +578,13 @@ struct tfxMesaContext
    GLboolean d3palInHw;
    GLuint d3palKey;
    const void *d3palSrc;
-   GLuint d3palSerial;
-   /* [retro3dfx 0.1.94] fxd3pal.h (RETROGL_DOT3PAL fast/nodl): the source
-    * palette generation (fxd3p_gen) the table's DOT3 palette was built at, and
-    * the entries last SENT (the table at 6666 precision; valid while
-    * d3palInHw) - a palette equal to them is not sent again */
+   /* [retro3dfx 0.1.94] fxd3pal.h: the source palette generation (fxd3p_gen)
+    * the table's DOT3 palette was built at - compared in every RETROGL_DOT3PAL
+    * mode, so a source table changed in place or freed since is not taken for
+    * it (0.1.93's serial count of global palette changes was never read:
+    * gone) - and, fast/nodl, the entries last SENT (the table at 6666
+    * precision; valid while d3palInHw) - a palette equal to them is not sent
+    * again */
    unsigned long d3palGen;
    GLuint d3palHw[256];
    GLint s2pass;
@@ -952,6 +954,7 @@ extern unsigned long fxs2_draws, fxs2_soft, fxzb_states;
 extern int fxd3p_mode_cur, fxd3p_known;
 extern unsigned long fxd3p_gen;
 extern unsigned long fxd3p_kept, fxd3p_built, fxd3p_same, fxd3p_decodes, fxd3p_flats;
+extern unsigned long fxd3p_flatkept, fxd3p_constL;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);
 extern void fxd3PaletteForDraw(GLcontext *ctx);

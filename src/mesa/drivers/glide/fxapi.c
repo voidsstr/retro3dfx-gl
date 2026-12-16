@@ -925,7 +925,8 @@ fxMesaCreateContext(GLuint win,
  rgl_log("doom3: RETROGL_DOT3PAL=%s%s (fxd3pal.h) - %s", fxd3p_mode_name(fxd3p_mode_cur),
          fxd3p_known ? "" : " [unknown value: fast applies]",
          fxd3p_mode_cur == FXD3P_REF
-         ? "0.1.93's palette builders, a download whenever the light texel changes"
+         ? "0.1.93's palette builders, a download whenever the light texel (or the"
+           " source table) changes"
          : fxd3p_mode_cur == FXD3P_NODL
          ? "MEASUREMENT ONLY: built as fast, but sent only when no DOT3 palette is in the"
            " table - the bump shading is WRONG"
@@ -1377,14 +1378,17 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
    /* [retro3dfx 0.1.94] fxd3pal.h: what the DOT3 palettes cost */
    if (fxem_scope && (fxd3_draws || fxd3p_kept || fxd3p_built))
       rgl_log("d3pal totals: RETROGL_DOT3PAL=%s - %lu palette request(s) the table already "
-              "held by key (nothing built), %lu palette(s) built (%lu source palette(s) "
-              "decoded), %lu built but not sent (%s), %lu sent (= the downloads above); "
-              "%lu DOT3 draw(s) with the flat palette (light vectors disagreed)",
-              fxd3p_mode_name(fxd3p_mode_cur), fxd3p_kept, fxd3p_built, fxd3p_decodes,
-              fxd3p_same,
+              "held by key (nothing built; %lu of them a flat palette, which 0.1.93 keyed "
+              "by its light texel and sent again), %lu palette(s) built (%lu source "
+              "palette(s) decoded), %lu built but not sent (%s), %lu sent (= the downloads "
+              "above); %lu DOT3 draw(s) with the flat palette (light vectors disagreed), "
+              "%lu with one constant light vector (a stride-0 array: 0.1.93 kept the last "
+              "palette for them)",
+              fxd3p_mode_name(fxd3p_mode_cur), fxd3p_kept, fxd3p_flatkept, fxd3p_built,
+              fxd3p_decodes, fxd3p_same,
               fxd3p_mode_cur == FXD3P_NODL ? "nodl: a DOT3 palette was in the table - "
               "the picture is WRONG" : "the table held it at 6666 precision",
-              fxd3_pals, fxd3p_flats);
+              fxd3_pals, fxd3p_flats, fxd3p_constL);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

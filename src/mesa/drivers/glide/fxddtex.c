@@ -648,7 +648,6 @@ fxDDTexPalette(GLcontext * ctx, struct gl_texture_object *tObj)
        * paletted texture (the shadow's key has no table type) */
       fxMesa->d3palInHw = GL_FALSE;
       fxMesa->d3palKey = 0;
-      fxMesa->d3palSerial++;
       fxd3p_gen++;   /* [retro3dfx 0.1.94] fxd3pal.h: the decoded normals of the old table go */
       fxShadowInvalidateTexSource();
 
