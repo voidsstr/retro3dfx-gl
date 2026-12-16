@@ -2175,6 +2175,16 @@ fxd3_classify(GLcontext *ctx, GLuint *why)
                                 fxd3_unit_dot3(u0), fxd3_unit_dot3(u1),
                                 fxMesa->haveTwoTMUs);
       if (unit >= 0 && !fxMesa->s2split && !NEED_SECONDARY_COLOR(ctx)) {
+         /* a paletted cube: its faces do not carry its palette (fxcube.h
+          * fxcf_palette_ok) - complete (_ReallyEnabled), so its base image is there */
+         const struct gl_texture_object *ct = ctx->Texture.Unit[unit]._Current;
+         const struct gl_texture_image *cb =
+            (ct && ct->BaseLevel >= 0 && ct->BaseLevel < MAX_TEXTURE_LEVELS)
+            ? ct->Image[0][ct->BaseLevel] : NULL;
+         if (!fxcf_palette_ok(cb && cb->Format == GL_COLOR_INDEX, ctx->Texture.SharedPalette)) {
+            *why = FXD3_WHY_CF_PALETTE;
+            return FXD3S_SKIP;
+         }
          if (fxcfReady(ctx, (GLuint) unit)) {
             fxMesa->cfUnit = unit;
             return FXD3S_CUBE;

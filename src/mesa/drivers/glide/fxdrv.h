@@ -942,6 +942,7 @@ extern int TDFX_DEBUG;
                          * way, drawn face by face (fxcube.c) */
 #define FXD3_WHY_CF_NOTREADY 4
 #define FXD3_WHY_CF_SOFT     5
+#define FXD3_WHY_CF_PALETTE  6   /* a paletted cube, shared palette off (fxcf_palette_ok) */
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
 #define FX_CUBE_BIT 0x20
 #define FXD3_KEY_VALID 0x1000000u
@@ -975,7 +976,7 @@ extern void fxShadowInvalidateTexSource(void);
 extern unsigned long fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces;
 extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_levels, fxcf_stale;
 extern unsigned long fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost;
-extern unsigned long fxcf_layout;
+extern unsigned long fxcf_layout, fxcf_paletted;
 extern GLboolean fxcfReady(GLcontext *ctx, GLuint unit);
 extern void fxcfInstallRender(GLcontext *ctx);
 extern void fxcfRenderStart(GLcontext *ctx);

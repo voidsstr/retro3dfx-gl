@@ -76,6 +76,8 @@ unsigned long fxcf_prims;     /* points and lines dropped from face draws */
 unsigned long fxcf_lost;      /* triangles a face without storage could not draw */
 unsigned long fxcf_layout;    /* draws dropped: the vertex emit did not carry the cube's
                                * unit in the slot its TMU reads (fxcf_slot vs tmu_source) */
+unsigned long fxcf_paletted;  /* draws dropped: a paletted cube with the shared palette off
+                               * (fxcube.h fxcf_palette_ok) */
 
 /* ------------------------------------------------------------------ */
 /* the hidden face textures of each cube                                */

@@ -1498,6 +1498,8 @@ static void fxRunPipeline( GLcontext *ctx )
          fxcf_notready++;
       else if (fxMesa->d3why == FXD3_WHY_CF_SOFT)
          fxcf_soft++;
+      else if (fxMesa->d3why == FXD3_WHY_CF_PALETTE)
+         fxcf_paletted++;
       else
          fxcm_skipped++;
       return;

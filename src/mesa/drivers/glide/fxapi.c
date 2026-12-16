@@ -1361,11 +1361,12 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "face level(s) stored as hidden 2D textures, %lu left stale; dropped: %lu draw(s) "
               "whose faces were not all stored, %lu flat/two-side-lit/offset/unfilled/stippled, "
               "%lu needing software for another reason, %lu whose vertex layout did not "
-              "carry the cube's unit where its TMU reads it, %lu point/line(s), %lu "
-              "triangle(s) without a face texture",
+              "carry the cube's unit where its TMU reads it, %lu of a paletted cube with "
+              "the shared palette off (its faces do not carry its palette), %lu "
+              "point/line(s), %lu triangle(s) without a face texture",
               fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces, fxcf_switches,
               fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_levels, fxcf_stale, fxcf_notready,
-              fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_prims, fxcf_lost);
+              fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_paletted, fxcf_prims, fxcf_lost);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",
