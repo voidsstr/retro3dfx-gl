@@ -952,6 +952,7 @@ extern int TDFX_DEBUG;
  * for a value that is none of the words. The counters are for the totals line
  * at context destruction (fxapi.c). */
 #include "fxdoom3.h"
+#include "tnl/t_vboguard.h"   /* [retro3dfx 0.1.95] RETROGL_VBO and the vertex-buffer guard */
 #include "fxd3pal.h"    /* [retro3dfx 0.1.94] RETROGL_DOT3PAL: the DOT3 palette made cheap */
 #define FXD3S_NONE 0
 #define FXD3S_DOT3 1
@@ -979,6 +980,9 @@ extern float fxForcedLodBias(fxMesaContext fxMesa);
 extern int fxtnlc_known;     /* RETROGL_TNL_COMPACT held a known word (tnl_compact_mode) */
 extern int fxtnlr_known;     /* [0.1.94] RETROGL_TNL_REUSE held a known word (tnl_reuse_mode) */
 extern int fxtnlr_cfg;       /* [0.1.94] RETROGL_TNL_REUSE's value (t_reuse.h TNLR_*) before the scope */
+extern int fxvbo_known;      /* [0.1.95] RETROGL_VBO held a known word */
+extern int fxvbo_cfg;        /* [0.1.95] its value (tnl/t_vboguard.h TNLV_VBO_*) */
+extern int fxvbo_offered;    /* [0.1.95] GL_ARB_vertex_buffer_object is offered to this process */
 extern unsigned long fxd3_draws, fxd3_pals, fxd3_nopal, fxd3_skipped, fxd3_noL, fxd3_vonly;
 extern unsigned long fxcm_skipped, fxcm_faces, fxcm_big;
 /* [0.1.94] cube faces given storage without texels (zeroed, for their sub-images),

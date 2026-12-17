@@ -475,6 +475,36 @@ rgl_color_buffers_for(const char *cb, const char *si)
 }
 
 
+/* [retro3dfx 0.1.95] tnl/t_array_api.c calls this for the FIRST draw of each
+ * kind its vertex-buffer guard catches (tnl/t_vboguard.h): array = the guard's
+ * table index (position, normal, colour, secondary colour, fog, index, edge
+ * flag, then the texture units). Later ones are only counted (the totals line
+ * at context destruction). */
+static void
+fx_vboguard_note(int what, unsigned int array, unsigned int hi,
+                 unsigned long long need, unsigned long long size,
+                 unsigned int name, int has_data)
+{
+   static const char *const names[7] = {
+      "position", "normal", "colour", "secondary colour", "fog coordinate",
+      "colour index", "edge flag"
+   };
+   char an[48];
+   if (array < 7)
+      sprintf(an, "%s", names[array]);
+   else
+      sprintf(an, "texture unit %u coordinate", array - 7u);
+   rgl_log("vbo guard: FIRST %s - the %s array of a draw reading vertices 0..%u "
+           "needed %.0f bytes of buffer object %u, which holds %.0f%s: %s (tnl/t_vboguard.h)",
+           what == TNLV_DROP ? "draw DROPPED" : "array past its buffer",
+           an, hi, (double) need, name, (double) size,
+           has_data ? "" : " (no store: glBufferData never ran)",
+           what == TNLV_DROP
+           ? "the positions run past their buffer, so the draw was skipped"
+           : "for that draw it read its current value (glColor & co); more are counted, not logged");
+}
+
+
 /*
  * Create a new FX/Mesa context and return a handle to it.
  */
@@ -970,6 +1000,18 @@ fxMesaCreateContext(GLuint win,
               "the same bits); everything after the transform runs as before"
             : "every draw transforms its vertices (0.1.93's path)");
  }
+ /* [retro3dfx 0.1.95] tnl/t_vboguard.h RETROGL_VBO: whether this process is
+  * offered vertex buffers; the guard runs whatever the answer */
+ rgl_log("vbo: RETROGL_VBO=%s%s -> GL_ARB_vertex_buffer_object %s this process%s; every "
+         "process: no draw reads past the end of a buffer object (tnl/t_vboguard.h)",
+         fxvbo_cfg == TNLV_VBO_ON ? "1" : fxvbo_cfg == TNLV_VBO_OFF ? "0" : "doom3",
+         fxvbo_known ? "" : " [unknown value: the default (doom3) applies]",
+         fxvbo_offered ? "OFFERED to" : "WITHHELD from",
+         fxvbo_cfg != TNLV_VBO_DOOM3 ? ""
+         : fxem_scope ? " (in RETROGL_EMULATE's scope: DOOM 3 keeps its vertices in its own "
+                        "memory, where its vertex colours come from the right array)"
+                      : " (not in RETROGL_EMULATE's scope)");
+ tnl_vboguard_note = fx_vboguard_note;
  /* [retro3dfx 0.1.94] the decision fxForcedLodBias takes, not whether the
   * variable exists: FX_LOD_BIAS unset, "0" or anything atof reads as 0 is no
   * bias of its own (since 0.1.86) and does not win - RETROGL_AA_LOD_BIAS then
@@ -1419,6 +1461,14 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  tnlr_u64_dec(d[7], n[TNLR_N_RECENT]), tnlr_u64_dec(d[8], n[TNLR_N_RECENTV]));
       }
    }
+   /* [retro3dfx 0.1.95] tnl/t_vboguard.h: the vertex-buffer guard's process
+    * totals (always printed: "0, 0" says it caught nothing) */
+   rgl_log("vbo guard totals: RETROGL_VBO=%s (vertex buffers %s) - %.0f draw(s) read the "
+           "current value for an array that ran past its buffer object, %.0f dropped (the "
+           "positions ran past theirs) (tnl/t_vboguard.h)",
+           fxvbo_cfg == TNLV_VBO_ON ? "1" : fxvbo_cfg == TNLV_VBO_OFF ? "0" : "doom3",
+           fxvbo_offered ? "offered" : "withheld",
+           (double) tnl_vboguard_n[0], (double) tnl_vboguard_n[1]);
    /* [retro3dfx 0.1.93] fxdoom3.h ([0.1.94] + the audit fixes' counters) */
    if (fxem_scope || fxzb_states || fxzb_inexact)
       rgl_log("doom3 totals: DOT3 draws %lu with %lu palette download(s), %lu kept the last "

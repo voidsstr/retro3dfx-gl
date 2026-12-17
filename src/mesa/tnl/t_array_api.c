@@ -29,6 +29,7 @@
  */
 
 #include "glheader.h"
+#include "api_arrayelt.h"
 #include "api_validate.h"
 #include "context.h"
 #include "imports.h"
@@ -43,6 +44,7 @@
 #include "t_save_api.h"
 #include "t_context.h"
 #include "t_pipeline.h"
+#include "t_vboguard.h"   /* [retro3dfx 0.1.95] the vertex-buffer guard */
 
 static void fallback_drawarrays( GLcontext *ctx, GLenum mode, GLint start,
 				 GLsizei count )
@@ -218,6 +220,183 @@ static void _tnl_draw_range_elements( GLcontext *ctx, GLenum mode,
 
 
 
+/* =====================================================================
+ * [retro3dfx 0.1.95] the vertex-buffer guard (t_vboguard.h: the defect -
+ * DOOM 3's vertex-colour pointer into the wrong buffer - the reasoning and
+ * the decisions): no draw reads past the end of a buffer object. The three
+ * entry points below run it before ANY array path reads a vertex (Mesa's
+ * range import, the compaction's rebase and gather, the glArrayElement
+ * loopback): an array that would run past its buffer reads its current value
+ * for that draw (tnlv_restore puts it back at every way out), and a position
+ * array that would drops the draw. Not checked: a locked range
+ * (glLockArraysEXT: Mesa imports it once for every draw inside it), a vertex
+ * program's generic arrays (advertised only with MESA_FX_ALLOW_VP), and the
+ * application's own glArrayElement - immediate mode, or a draw compiled into
+ * a display list (t_save_api.c), which reads through that loopback.
+ * ===================================================================== */
+unsigned long long tnl_vboguard_n[2];   /* draws: [0] an array read its current
+                                         * value, [1] dropped (positions past) */
+/* set by the driver (fx: fxapi.c): called once per process for the FIRST draw
+ * of each kind, so C:\retrogl.log names the array and the numbers */
+void (*tnl_vboguard_note)(int what, unsigned int array, unsigned int hi,
+                          unsigned long long need, unsigned long long size,
+                          unsigned int name, int has_data) = NULL;
+
+#define TNLV_NARR (7 + MAX_TEXTURE_COORD_UNITS)
+
+static struct {
+   GLuint n;                                  /* arrays switched for this draw */
+   struct gl_client_array *a[TNLV_NARR];      /* which */
+   struct gl_client_array saved[TNLV_NARR];   /* as they were */
+   int noted[2];                              /* the first of each kind was named */
+} tnlv;
+
+/* The conventional arrays a draw may read, each with what it reads when
+ * disabled - its current value, as array_cache/ac_context.c
+ * _ac_fallbacks_init points the fallbacks (the same storage, the same types;
+ * the component count is the array's own, which the storage always holds).
+ * cur = NULL: the position, which has no current value. */
+static GLuint
+tnlv_arrays(GLcontext *ctx, struct gl_client_array **a, const GLubyte **cur,
+            GLenum *type)
+{
+   GLuint n = 0, i;
+#define TNLV_A(arr, c, t) (a[n] = (arr), cur[n] = (const GLubyte *) (c), type[n++] = (t))
+   TNLV_A(&ctx->Array.Vertex, NULL, GL_FLOAT);
+   TNLV_A(&ctx->Array.Normal, ctx->Current.Attrib[VERT_ATTRIB_NORMAL], GL_FLOAT);
+   TNLV_A(&ctx->Array.Color, ctx->Current.Attrib[VERT_ATTRIB_COLOR0], GL_FLOAT);
+   TNLV_A(&ctx->Array.SecondaryColor, ctx->Current.Attrib[VERT_ATTRIB_COLOR1], GL_FLOAT);
+   TNLV_A(&ctx->Array.FogCoord, &ctx->Current.Attrib[VERT_ATTRIB_FOG][0], GL_FLOAT);
+   TNLV_A(&ctx->Array.Index, &ctx->Current.Index, GL_FLOAT);
+   TNLV_A(&ctx->Array.EdgeFlag, &ctx->Current.EdgeFlag, GL_UNSIGNED_BYTE);
+   for (i = 0; i < MAX_TEXTURE_COORD_UNITS; i++)
+      TNLV_A(&ctx->Array.TexCoord[i], ctx->Current.Attrib[VERT_ATTRIB_TEX0 + i], GL_FLOAT);
+#undef TNLV_A
+   return n;
+}
+
+/* the bytes the draw needed from an array's buffer, for the log */
+static tnlv_u64
+tnlv_need_of(const struct gl_client_array *x, GLuint hi)
+{
+   return tnlv_need((tnlv_u64) (unsigned long) x->Ptr, hi, (GLuint) x->StrideB,
+                    (GLuint) x->Size * tnlv_type_size(x->Type));
+}
+
+/* the first draw of each kind is named (tnl_vboguard_note) */
+static void
+tnlv_tell(int what, GLuint k, GLuint hi, const struct gl_client_array *x)
+{
+   const struct gl_buffer_object *b = x->BufferObj;
+   const int i = (what == TNLV_DROP);
+   if (tnlv.noted[i] || !tnl_vboguard_note)
+      return;
+   tnlv.noted[i] = 1;
+   tnl_vboguard_note(what, k, hi, tnlv_need_of(x, hi), (unsigned long long) b->Size,
+                     b->Name, b->Data != NULL);
+}
+
+/* Put back the arrays tnlv_guard switched; nothing switched, nothing done -
+ * so every way out of an entry point may call it. */
+static void
+tnlv_restore(GLcontext *ctx)
+{
+   GLuint i;
+   if (!tnlv.n)
+      return;
+   for (i = 0; i < tnlv.n; i++)
+      *tnlv.a[i] = tnlv.saved[i];
+   tnlv.n = 0;
+   _ae_invalidate_state(ctx, ~0u);   /* the loopback picks its functions by type */
+}
+
+/* Check a draw that reads the vertices [0, hi] (t_vboguard.h tnlv_check).
+ * TNLV_DROP: draw nothing (no array is left switched). Else the draw goes
+ * ahead, with tnlv.n arrays reading their current value until tnlv_restore. */
+static int
+tnlv_guard(GLcontext *ctx, GLuint hi)
+{
+   struct gl_client_array *a[TNLV_NARR];
+   const GLubyte *cur[TNLV_NARR];
+   GLenum type[TNLV_NARR];
+   GLuint na, k;
+
+   if (tnlv.n)
+      tnlv_restore(ctx);              /* never left switched: put back, not forgotten */
+   na = tnlv_arrays(ctx, a, cur, type);
+   for (k = 0; k < na; k++) {
+      struct gl_client_array *x = a[k];
+      const struct gl_buffer_object *b = x->BufferObj;
+      int what;
+      if (!x->Enabled || !b || !b->Name)
+         continue;
+      what = tnlv_check(b->Name, b->Data != NULL, (tnlv_u64) b->Size,
+                        (tnlv_u64) (unsigned long) x->Ptr, hi, (GLuint) x->StrideB,
+                        (GLuint) x->Size * tnlv_type_size(x->Type), cur[k] == NULL);
+      if (what == TNLV_OK)
+         continue;
+      tnlv_tell(what, k, hi, x);
+      if (what == TNLV_DROP) {
+         tnlv_restore(ctx);
+         tnl_vboguard_n[1]++;
+         return TNLV_DROP;
+      }
+      tnlv.a[tnlv.n] = x;
+      tnlv.saved[tnlv.n] = *x;
+      tnlv.n++;
+      x->Ptr = cur[k];
+      x->Type = type[k];
+      x->Stride = 0;
+      x->StrideB = 0;
+      x->Normalized = GL_FALSE;
+      x->BufferObj = ctx->Array.NullBufferObj;
+   }
+   if (tnlv.n) {
+      tnl_vboguard_n[0]++;
+      FLUSH_CURRENT(ctx, 0);          /* the switched arrays read the current values */
+      _ae_invalidate_state(ctx, ~0u);
+   }
+   return TNLV_OK;
+}
+
+/* Whether any enabled conventional array is in a buffer object: only then is
+ * an indexed draw's largest index worth finding. */
+static GLboolean
+tnlv_any(const GLcontext *ctx)
+{
+   GLuint i;
+#define TNLV_VBO(arr) ((arr).Enabled && (arr).BufferObj && (arr).BufferObj->Name)
+   if (TNLV_VBO(ctx->Array.Vertex) || TNLV_VBO(ctx->Array.Normal)
+       || TNLV_VBO(ctx->Array.Color) || TNLV_VBO(ctx->Array.SecondaryColor)
+       || TNLV_VBO(ctx->Array.FogCoord) || TNLV_VBO(ctx->Array.Index)
+       || TNLV_VBO(ctx->Array.EdgeFlag))
+      return GL_TRUE;
+   for (i = 0; i < MAX_TEXTURE_COORD_UNITS; i++)
+      if (TNLV_VBO(ctx->Array.TexCoord[i]))
+         return GL_TRUE;
+#undef TNLV_VBO
+   return GL_FALSE;
+}
+
+/* The guard for an indexed draw: hi = the largest of `floor` and the
+ * indices, found only when some array is in a buffer object. */
+static int
+tnlv_guard_elts(GLcontext *ctx, GLsizei count, const GLuint *ind, GLuint floor)
+{
+   GLuint hi = floor;
+   GLsizei i;
+   if (tnlv.n)
+      tnlv_restore(ctx);
+   if (!tnlv_any(ctx))
+      return TNLV_OK;
+   for (i = 0; i < count; i++)
+      if (ind[i] > hi)
+         hi = ind[i];
+   return tnlv_guard(ctx, hi);
+}
+
+
+
 /**
  * Called via the GL API dispatcher.
  */
@@ -235,6 +414,15 @@ _tnl_DrawArrays(GLenum mode, GLint start, GLsizei count)
    /* Check arguments, etc.
     */
    if (!_mesa_validate_DrawArrays( ctx, mode, start, count ))
+      return;
+
+   /* [retro3dfx 0.1.95] the vertex-buffer guard (above): the vertices
+    * [0, start + count - 1]; a negative start reads before the arrays, which
+    * no buffer object holds (hi = ~0: past any buffer). count 0 reads none.
+    * Every way out below puts the switched arrays back (tnlv_restore). */
+   if (!ctx->Array.LockCount && count > 0
+       && tnlv_guard(ctx, start < 0 ? ~0u : (GLuint) start + (GLuint) count - 1u)
+          == TNLV_DROP)
       return;
 
    if (tnl->pipeline.build_state_changes)
@@ -330,6 +518,7 @@ _tnl_DrawArrays(GLenum mode, GLint start, GLsizei count)
 	 }
 	 else {
 	    fallback_drawarrays( ctx, mode, start, count );
+	    tnlv_restore(ctx);   /* [retro3dfx 0.1.95] */
 	    return;
 	 }
       }
@@ -378,6 +567,7 @@ _tnl_DrawArrays(GLenum mode, GLint start, GLsizei count)
 	 tnl->pipeline.run_input_changes |= enabledArrays;
       }
    }
+   tnlv_restore(ctx);   /* [retro3dfx 0.1.95] the vertex-buffer guard */
 }
 
 
@@ -420,6 +610,16 @@ _tnl_DrawRangeElements(GLenum mode,
 
    assert(!ctx->CompileFlag);
 
+   /* [retro3dfx 0.1.95] the vertex-buffer guard (above): the range path below
+    * (start 0, end inside a vertex buffer) reads the vertices [0, end] whatever
+    * the indices are; the loopback reads every index - so the larger of the two
+    * for the range path, the indices alone for the loopback */
+   if (!ctx->Array.LockCount
+       && tnlv_guard_elts(ctx, count, ui_indices,
+                          (start == 0 && end < ctx->Const.MaxArrayLockSize) ? end : 0)
+          == TNLV_DROP)
+      return;
+
    if (ctx->Array.LockCount) {
       /* Are the arrays already locked?  If so we currently have to look
        * at the whole locked range.
@@ -446,6 +646,7 @@ _tnl_DrawRangeElements(GLenum mode,
        */
       fallback_drawelements( ctx, mode, count, ui_indices );
    }
+   tnlv_restore(ctx);   /* [retro3dfx 0.1.95] the vertex-buffer guard */
 }
 
 
@@ -798,6 +999,11 @@ _tnl_DrawElements(GLenum mode, GLsizei count, GLenum type,
       else
 	 fallback_drawelements( ctx, mode, count, ui_indices );
    }
+   /* [retro3dfx 0.1.95] the vertex-buffer guard (above): every path below
+    * reads the vertices [0, largest index] */
+   else if (tnlv_guard_elts( ctx, count, ui_indices, 0 ) == TNLV_DROP) {
+      /* the positions run past their buffer: nothing to draw */
+   }
    else if (tnl_compact_drawelements( ctx, mode, count, ui_indices )) {
       /* [retro3dfx 0.1.93] RETROGL_TNL_COMPACT drew it (above) */
    }
@@ -820,6 +1026,7 @@ _tnl_DrawElements(GLenum mode, GLsizei count, GLenum type,
 	 fallback_drawelements( ctx, mode, count, ui_indices );
       }
    }
+   tnlv_restore(ctx);   /* [retro3dfx 0.1.95] the vertex-buffer guard */
 }
 
 

@@ -495,10 +495,19 @@ fxDoom3ReadSwitches(void)
       fxtnlr_cfg = tnlr_mode(getenv("RETROGL_TNL_REUSE"), &fxtnlr_known);
       tnl_reuse_mode = tnlr_active(fxtnlr_cfg, fxem_scope);
    }
+   /* [retro3dfx 0.1.95] tnl/t_vboguard.h: who is offered vertex buffers (fxdd.c
+    * fxDDInitExtensions); "doom3" withholds them inside RETROGL_EMULATE's scope
+    * (read above), where DOOM 3's ARB path reads vertex colours from the wrong
+    * buffer */
+   fxvbo_cfg = tnlv_vbo_mode(getenv("RETROGL_VBO"), &fxvbo_known);
+   fxvbo_offered = tnlv_vbo_advertised(fxvbo_cfg, fxem_scope);
 }
 int fxtnlc_known = 1;
 int fxtnlr_known = 1;   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE held a known word */
 int fxtnlr_cfg = TNLR_OFF;   /* [retro3dfx 0.1.94] its value (TNLR_*), before the scope */
+int fxvbo_known = 1;    /* [retro3dfx 0.1.95] RETROGL_VBO held a known word */
+int fxvbo_cfg = TNLV_VBO_DOOM3;   /* [retro3dfx 0.1.95] its value (TNLV_VBO_*) */
+int fxvbo_offered = 1;  /* [retro3dfx 0.1.95] GL_ARB_vertex_buffer_object is offered */
 
 /* A table type change (DOT3 palette 6666 <-> the real table) changes how
  * Glide reads a P_8 texture, and Glide decides that at grTexSource time

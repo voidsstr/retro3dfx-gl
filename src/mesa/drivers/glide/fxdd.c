@@ -1655,7 +1655,7 @@ fxDDFinish(GLcontext * ctx)
  * update (.124, 2026-10-02). GL_VERSION keeps Mesa's own answer first
  * ("1.2 Mesa 6.2.2"), so a game that parses the leading major.minor reads
  * what it always read. The build script refreshes the tag in this one line. */
-static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.94]";
+static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.95]";
 
 /* KW: Put the word Mesa in the render string because quakeworld
  * checks for this rather than doing a glGet(GL_MAX_TEXTURE_SIZE).
@@ -2057,7 +2057,8 @@ fxDDInitExtensions(GLcontext * ctx)
    /* core-level extensions */
    _mesa_enable_extension(ctx, "GL_EXT_multi_draw_arrays");
    _mesa_enable_extension(ctx, "GL_IBM_multimode_draw_arrays");
-   _mesa_enable_extension(ctx, "GL_ARB_vertex_buffer_object");
+   /* [retro3dfx 0.1.95] GL_ARB_vertex_buffer_object: below, after
+    * fxDoom3ReadSwitches - RETROGL_VBO (tnl/t_vboguard.h) decides who gets it */
    /* dangerous */
    if (getenv("MESA_FX_ALLOW_VP")) {
       _mesa_enable_extension(ctx, "GL_ARB_vertex_program");
@@ -2076,6 +2077,13 @@ fxDDInitExtensions(GLcontext * ctx)
     * 1.3 refuses to start without cube maps and DOT3, and takes its one-draw
     * shadow-volume path with two-sided stencil. */
    fxDoom3ReadSwitches();
+   /* [retro3dfx 0.1.95] RETROGL_VBO (tnl/t_vboguard.h): by default withheld
+    * from RETROGL_EMULATE's scope. DOOM 3's ARB interaction path sets its
+    * vertex-colour pointer with the wrong buffer bound (draw_arb.cpp); in its
+    * own memory - no vertex buffers - the same code reads the right colours.
+    * Whoever is offered it, no draw reads past a buffer (t_array_api.c). */
+   if (fxvbo_offered)
+      _mesa_enable_extension(ctx, "GL_ARB_vertex_buffer_object");
    if (fxem_scope) {
       if (fxcm_mode_cur != FXCM_OFF) {
          /* (Mesa 6.2's table has no GL_EXT_texture_cube_map alias) */
