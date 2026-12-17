@@ -1520,9 +1520,11 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
       rgl_log("cubeface totals: RETROGL_CUBEMAP=face - %lu cube draw(s) drawn on the card face "
               "by face (%lu in submission order: a blend whose order matters), %lu triangle(s), "
               "%lu of them split along the face boundaries into %lu piece(s), %lu face texture "
-              "switch(es), %lu split batch(es) drawn LEQUAL %d steps nearer under GL_EQUAL, %lu "
-              "time(s) the bins were drawn early, under the triangles' cull mode and depth bias, "
-              "as a draw went on from triangles to points or lines; %lu "
+              "switch(es), %lu split batch(es) drawn LEQUAL %d steps nearer with depth writes off "
+              "(GL_EQUAL, GL_LEQUAL), %lu split triangle(s) drawn whole first, depth only "
+              "(GL_LEQUAL with depth writes), %lu time(s) the bins were drawn early, under the "
+              "triangles' cull mode and depth bias, as a draw went on from triangles to points or "
+              "lines; %lu "
               "face level(s) stored as hidden 2D textures, %lu left stale; dropped: %lu draw(s) "
               "whose faces were not all stored, %lu flat/two-side-lit/offset/unfilled/stippled, "
               "%lu needing software for another reason, %lu whose vertex layout did not "
@@ -1530,8 +1532,9 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               "the shared palette off (its faces do not carry its palette), %lu "
               "point/line(s), %lu triangle(s) without a face texture",
               fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces, fxcf_switches,
-              fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_early, fxcf_levels, fxcf_stale, fxcf_notready,
-              fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_paletted, fxcf_prims, fxcf_lost);
+              fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_primed, fxcf_early, fxcf_levels, fxcf_stale,
+              fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_paletted, fxcf_prims,
+              fxcf_lost);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

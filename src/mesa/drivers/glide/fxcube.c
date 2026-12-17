@@ -34,6 +34,15 @@
  * at most six texture switches a draw when the state makes the order of
  * the triangles irrelevant (fxcube.h fxcf_order_free), else in submission
  * order, switching as the face changes.
+ *
+ * Depth. An unsplit triangle keeps its vertices and their order, so it
+ * rasterises the depth an earlier pass of the same surface stored, bit for
+ * bit; a split piece's depth comes from new vertices and may miss it by a few
+ * steps. Under GL_EQUAL and GL_LEQUAL a piece is therefore drawn LEQUAL
+ * FXCF_SPLIT_BIAS steps nearer with depth writes off, and a GL_LEQUAL draw that
+ * writes depth first draws each split triangle WHOLE, depth only, so the depth
+ * it writes is the original triangle's (fxcube.h fxcf_relax, fxcf_prime;
+ * fxcf_chip_state).
  */
 
 #ifdef HAVE_CONFIG_H
@@ -66,7 +75,8 @@ unsigned long fxcf_tris;      /* triangles binned */
 unsigned long fxcf_split;     /* ... of them split along the face boundaries */
 unsigned long fxcf_pieces;    /* pieces those splits made */
 unsigned long fxcf_switches;  /* face texture switches (a texture setup each) */
-unsigned long fxcf_relaxed;   /* split batches drawn LEQUAL + bias under GL_EQUAL */
+unsigned long fxcf_relaxed;   /* split batches drawn LEQUAL + bias, depth writes off */
+unsigned long fxcf_primed;    /* split triangles drawn whole first, depth only */
 unsigned long fxcf_levels;    /* face levels stored as hidden 2D textures */
 unsigned long fxcf_stale;     /* face levels left stale (a compressed level updated in part) */
 unsigned long fxcf_notready;  /* draws dropped: a face not stored, incomplete or stale */
@@ -187,7 +197,10 @@ fxcfCubeDeleted(GLcontext *ctx, struct gl_texture_object *cube)
 static float (*fxcf_dir)[3];
 static GLubyte *fxcf_vface;
 static GLuint fxcf_size;
-#define FXCF_KEYS (2 * FXCF_NFACES)
+/* bins 2f (face f's whole triangles), 2f + 1 (its split pieces) and
+ * FXCF_PRIME (the split triangles whole, for their depth-only pass) */
+#define FXCF_PRIME (2 * FXCF_NFACES)
+#define FXCF_KEYS (2 * FXCF_NFACES + 1)
 #define FXCF_BIN  384      /* vertices per bin: 128 triangles */
 static GrVertex *fxcf_binmem;
 static GrVertex *fxcf_bin[FXCF_KEYS];
@@ -488,8 +501,9 @@ static struct {
    GLboolean single;         /* the only enabled unit: both slots carry it */
    GLboolean ptex;           /* the vertex format is projective: the emit wrote each slot's W */
    GLboolean ordered;        /* submission order (fxcf_order_free said no) */
-   GLboolean relax;          /* split pieces LEQUAL + bias (fxcf_relax) */
-   GLboolean relaxed;        /* ... and the chip is in that state now */
+   GLboolean relax;          /* split pieces LEQUAL + bias, depth writes off (fxcf_relax) */
+   GLboolean prime;          /* ... each split triangle drawn whole first, depth only (fxcf_prime) */
+   int chip;                 /* the chip's depth/colour writes: FXCF_OWN, _RELAXED, _PRIMING */
    GLint curFace;            /* the face set up on the chip, -1 none */
    GLint runKey;             /* ordered: the bin holding the current run, -1 none */
    float k;                  /* the draw's direction scale */
@@ -568,6 +582,19 @@ fxcf_put(GrVertex *dst, const GrVertex *src, const float r[3], int f)
 
    *dst = *src;
    fxcf_coords(f, r, fxcf.k, c);
+   fxcf_slots(dst, c, src->oow);
+}
+
+/* a split triangle's vertex for its depth-only pass (FXCF_PRIME): as the emit
+ * made it - position, depth and W bit for bit the triangle's own - with the
+ * cube's slot at a constant texel: no face is sampled and only depth is
+ * written */
+static __inline void
+fxcf_whole(GrVertex *dst, const GrVertex *src)
+{
+   static const float c[3] = { 0.0f, 0.0f, 1.0f };
+
+   *dst = *src;
    fxcf_slots(dst, c, src->oow);
 }
 
@@ -654,16 +681,42 @@ fxcf_make(GLcontext *ctx, const GLuint e[3], const fxcf_pv *p, int f, GrVertex *
    fxcf_slots(dst, c, oow);
 }
 
+/* The chip's depth and colour writes for what a bin holds: the draw's own
+ * (FXCF_OWN, as fxsetup.c programmed them for the draw); a split piece's relax
+ * (FXCF_RELAXED: LEQUAL FXCF_SPLIT_BIAS steps nearer, depth writes off - the
+ * bias would be written); a split triangle drawn whole first (FXCF_PRIMING:
+ * the draw's own depth test, writes and bias, colour writes off). Each change
+ * takes back only what the state it leaves had changed, through the driver's
+ * own setup functions. */
+#define FXCF_OWN      0
+#define FXCF_RELAXED  1
+#define FXCF_PRIMING  2
+
 static void
-fxcf_depth_restore(fxMesaContext fxMesa)
+fxcf_chip_state(GLcontext *ctx, int want)
 {
-   tfxUnitsState *us = &fxMesa->unitsState;
-   if (us->depthTestEnabled)
-      grDepthBufferFunction(us->depthTestFunc - GL_NEVER + GR_CMP_NEVER);
-   else
-      grDepthBufferFunction(GR_CMP_ALWAYS);
-   grDepthBiasLevel(fxMesa->zbiasLevel);
-   fxcf.relaxed = GL_FALSE;
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   if (fxcf.chip == want)
+      return;
+   if (want == FXCF_RELAXED) {
+      grDepthBufferFunction(GR_CMP_LEQUAL);
+      grDepthBiasLevel(fxMesa->zbiasLevel - FXCF_SPLIT_BIAS);
+      grDepthMask(FXFALSE);
+   }
+   else if (fxcf.chip == FXCF_RELAXED) {
+      fxSetupDepthTest(ctx);
+      grDepthBiasLevel(fxMesa->zbiasLevel);
+   }
+   if (want == FXCF_PRIMING) {
+      if (fxMesa->colDepth == 32)
+         fxMesa->Glide.grColorMaskExt(FXFALSE, FXFALSE, FXFALSE, FXFALSE);
+      else
+         grColorMask(FXFALSE, FXFALSE);
+   }
+   else if (fxcf.chip == FXCF_PRIMING)
+      fxSetupColorMask(ctx);
+   fxcf.chip = want;
 }
 
 /* draw bin `key` (face key / 2; key & 1 = split pieces) with its face */
@@ -680,6 +733,18 @@ fxcf_flush(GLcontext *ctx, int key)
    fxcf_bin_n[key] = 0;
    if (n < 3 || !fxcf.cube)
       return;
+   if (key == FXCF_PRIME) {
+      /* split triangles whole, depth only: no face is sampled */
+      fxcf_chip_state(ctx, FXCF_PRIMING);
+      fxcf_primed += n / 3;
+      grDrawVertexArrayContiguous(GR_TRIANGLES, n, v, sizeof(GrVertex));
+      return;
+   }
+   /* split pieces come after their triangles' depth: in submission order
+    * that run was drawn as the run changed; face by face, every split
+    * triangle's goes before the first pieces drawn */
+   if ((key & 1) && fxcf.prime && fxcf_bin_n[FXCF_PRIME])
+      fxcf_flush(ctx, FXCF_PRIME);
    fo = fxcf.cube->face[face];
    ti = fo ? fxTMGetTexInfo(fo) : NULL;
    if (!ti) {
@@ -702,15 +767,11 @@ fxcf_flush(GLcontext *ctx, int key)
       }
    }
    if ((key & 1) && fxcf.relax) {
-      if (!fxcf.relaxed) {
-         grDepthBufferFunction(GR_CMP_LEQUAL);
-         grDepthBiasLevel(fxMesa->zbiasLevel - FXCF_SPLIT_BIAS);
-         fxcf.relaxed = GL_TRUE;
-      }
+      fxcf_chip_state(ctx, FXCF_RELAXED);
       fxcf_relaxed++;
    }
-   else if (fxcf.relaxed)
-      fxcf_depth_restore(fxMesa);
+   else
+      fxcf_chip_state(ctx, FXCF_OWN);
    grDrawVertexArrayContiguous(GR_TRIANGLES, n, v, sizeof(GrVertex));
 }
 
@@ -755,6 +816,13 @@ fxcf_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
       return;
    }
    fxcf_split++;
+   if (fxcf.prime) {
+      /* the whole triangle first, depth only (fxcube.h fxcf_prime) */
+      GrVertex *v = fxcf_room(ctx, FXCF_PRIME, 3);
+      fxcf_whole(v, fxMesa->verts + e0);
+      fxcf_whole(v + 1, fxMesa->verts + e1);
+      fxcf_whole(v + 2, fxMesa->verts + e2);
+   }
    {
       fxcf_pv poly[FXCF_MAXPOLY];
       GrVertex gv[FXCF_MAXPOLY];
@@ -925,9 +993,12 @@ fxcfRenderStart(GLcontext *ctx)
                                       ctx->Color.BlendSrcA, ctx->Color.BlendDstA,
                                       wrgb, wa, ztest, ctx->Depth.Mask, ctx->Depth.Func,
                                       swrite);
-      fxcf.relax = fxcf_relax(ztest, ctx->Depth.Mask, ctx->Depth.Func);
+      fxcf.relax = fxcf_relax(ztest, ctx->Depth.Mask, ctx->Depth.Func,
+                              ctx->Color.AlphaEnabled, swrite) ? GL_TRUE : GL_FALSE;
+      fxcf.prime = fxcf_prime(ztest, ctx->Depth.Mask, ctx->Depth.Func,
+                              ctx->Color.AlphaEnabled, swrite) ? GL_TRUE : GL_FALSE;
    }
-   fxcf.relaxed = GL_FALSE;
+   fxcf.chip = FXCF_OWN;
    fxcf.curFace = -1;
    fxcf.runKey = -1;
    for (k = 0; k < FXCF_KEYS; k++)
@@ -940,7 +1011,8 @@ fxcfRenderStart(GLcontext *ctx)
 }
 
 /* Draw every bin now - the current run in submission order, else face by
- * face - and take back a split piece's relax (fxcf_depth_restore). Returns
+ * face - and give the chip back the draw's own depth and colour writes
+ * (fxcf_chip_state). Returns
  * how many bins held triangles. The bins hold TRIANGLES only, so they must be
  * drawn while the triangles' raster state is on the chip: fxSetupCull culls
  * only GL_TRIANGLES and fxSetupZBias gives points and lines no bias (0.1.94
@@ -967,8 +1039,8 @@ fxcf_flush_bins(GLcontext *ctx)
             fxcf_flush(ctx, k);
             drawn++;
          }
-   if (fxcf.relaxed)
-      fxcf_depth_restore(FX_CONTEXT(ctx));
+   if (fxcf.chip != FXCF_OWN)
+      fxcf_chip_state(ctx, FXCF_OWN);
    return drawn;
 }
 

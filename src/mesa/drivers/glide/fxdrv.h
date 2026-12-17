@@ -1013,7 +1013,7 @@ extern void fxShadowInvalidateTexSource(void);
 /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.h decisions, fxcube.c
  * driver; the counters for the totals line, fxapi.c) */
 extern unsigned long fxcf_draws, fxcf_ordered, fxcf_tris, fxcf_split, fxcf_pieces;
-extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_levels, fxcf_stale;
+extern unsigned long fxcf_switches, fxcf_relaxed, fxcf_primed, fxcf_levels, fxcf_stale;
 extern unsigned long fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_prims, fxcf_lost;
 extern unsigned long fxcf_layout, fxcf_paletted, fxcf_early;
 extern GLboolean fxcfReady(GLcontext *ctx, GLuint unit);
