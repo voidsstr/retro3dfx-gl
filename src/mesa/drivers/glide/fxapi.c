@@ -993,7 +993,11 @@ fxMesaCreateContext(GLuint win,
                                         : "on in every process")
             : (fxtnlr_cfg == TNLR_DOOM3 ? "off (this process is not in RETROGL_EMULATE's scope)"
                                         : "off"),
-            tnl_reuse_mode > 0
+            tnl_reuse_mode > 0 && !fxvbo_offered
+            ? "but nothing can be keyed: RETROGL_VBO withholds vertex buffers from this "
+              "process, so its vertices are in its own memory, and only buffer-object "
+              "vertices are keyed (RETROGL_VBO=1 offers them, with DOOM 3's colour slip)"
+            : tnl_reuse_mode > 0
             ? "a draw that transforms the same buffer-object vertices with the same "
               "transform, clip planes and viewport as the draw before it reuses that "
               "draw's clip coordinates, projected coordinates and clip codes (exact: "

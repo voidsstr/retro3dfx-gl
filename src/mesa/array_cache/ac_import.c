@@ -175,6 +175,13 @@ reset_edgeflag( GLcontext *ctx )
 
    if (ctx->Array.EdgeFlag.Enabled) {
       ac->Raw.EdgeFlag = ctx->Array.EdgeFlag;
+      /* [retro3dfx 0.1.95] glEdgeFlagPointer stores Mesa's private GL_BOOLEAN
+       * (0x9999, main/varray.c), which no translate table knows: the import
+       * below called _math_trans_1ub_tab[TYPE_IDX(0x9999) = 9], a NULL, for
+       * every edge-flag array drawn with unfilled polygons. A GLboolean is a
+       * GLubyte, so it is read as one (and a stride of 1 needs no copy). */
+      if (ac->Raw.EdgeFlag.Type == 0x9999)
+         ac->Raw.EdgeFlag.Type = GL_UNSIGNED_BYTE;
       STRIDE_ARRAY(ac->Raw.EdgeFlag, ac->start);
    }
    else

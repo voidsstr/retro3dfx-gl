@@ -378,12 +378,13 @@ tnlv_any(const GLcontext *ctx)
    return GL_FALSE;
 }
 
-/* The guard for an indexed draw: hi = the largest of `floor` and the
- * indices, found only when some array is in a buffer object. */
+/* The guard for an indexed draw: hi = the largest index, found only when
+ * some array is in a buffer object - and then also stored in *top (when
+ * given), so glDrawRangeElements' range path reads [0, hi] and no further. */
 static int
-tnlv_guard_elts(GLcontext *ctx, GLsizei count, const GLuint *ind, GLuint floor)
+tnlv_guard_elts(GLcontext *ctx, GLsizei count, const GLuint *ind, GLuint *top)
 {
-   GLuint hi = floor;
+   GLuint hi = 0;
    GLsizei i;
    if (tnlv.n)
       tnlv_restore(ctx);
@@ -392,6 +393,8 @@ tnlv_guard_elts(GLcontext *ctx, GLsizei count, const GLuint *ind, GLuint floor)
    for (i = 0; i < count; i++)
       if (ind[i] > hi)
          hi = ind[i];
+   if (top)
+      *top = hi;
    return tnlv_guard(ctx, hi);
 }
 
@@ -581,6 +584,7 @@ _tnl_DrawRangeElements(GLenum mode,
 {
    GET_CURRENT_CONTEXT(ctx);
    GLuint *ui_indices;
+   GLuint top = end;     /* [retro3dfx 0.1.95] the range path reads [0, top] */
 
    if (MESA_VERBOSE & VERBOSE_API)
       _mesa_debug(NULL, "_tnl_DrawRangeElements %d %d %d\n", start, end, count); 
@@ -610,14 +614,17 @@ _tnl_DrawRangeElements(GLenum mode,
 
    assert(!ctx->CompileFlag);
 
-   /* [retro3dfx 0.1.95] the vertex-buffer guard (above): the range path below
-    * (start 0, end inside a vertex buffer) reads the vertices [0, end] whatever
-    * the indices are; the loopback reads every index - so the larger of the two
-    * for the range path, the indices alone for the loopback */
+   /* [retro3dfx 0.1.95] the vertex-buffer guard (above). Mesa's range path
+    * below (start 0, end inside one vertex buffer) reads the vertices [0, end]
+    * whatever the indices are. With an array in a buffer object it reads
+    * [0, top] instead, top = the largest index - every vertex the draw can use:
+    * a legal end past a buffer whose indices all lie inside it then reads
+    * nothing past the store and draws exactly, where checking [0, end] dropped
+    * the draw or gave an array its current value (0.1.95 review). An index
+    * past end - outside the GL's rules - is read and checked like any other;
+    * a top too big for one vertex buffer takes the loopback. */
    if (!ctx->Array.LockCount
-       && tnlv_guard_elts(ctx, count, ui_indices,
-                          (start == 0 && end < ctx->Const.MaxArrayLockSize) ? end : 0)
-          == TNLV_DROP)
+       && tnlv_guard_elts(ctx, count, ui_indices, &top) == TNLV_DROP)
       return;
 
    if (ctx->Array.LockCount) {
@@ -634,11 +641,12 @@ _tnl_DrawRangeElements(GLenum mode,
 	 fallback_drawelements( ctx, mode, count, ui_indices );
       }
    }
-   else if (start == 0 && end < ctx->Const.MaxArrayLockSize) {
+   else if (start == 0 && end < ctx->Const.MaxArrayLockSize
+            && top < ctx->Const.MaxArrayLockSize) {
       /* The arrays aren't locked but we can still fit them inside a
        * single vertexbuffer.
        */
-      _tnl_draw_range_elements( ctx, mode, end + 1, count, ui_indices,
+      _tnl_draw_range_elements( ctx, mode, top + 1, count, ui_indices,
                                 &ctx->Array.Vertex, 0, NULL );
    }
    else {
@@ -1001,7 +1009,7 @@ _tnl_DrawElements(GLenum mode, GLsizei count, GLenum type,
    }
    /* [retro3dfx 0.1.95] the vertex-buffer guard (above): every path below
     * reads the vertices [0, largest index] */
-   else if (tnlv_guard_elts( ctx, count, ui_indices, 0 ) == TNLV_DROP) {
+   else if (tnlv_guard_elts( ctx, count, ui_indices, NULL ) == TNLV_DROP) {
       /* the positions run past their buffer: nothing to draw */
    }
    else if (tnl_compact_drawelements( ctx, mode, count, ui_indices )) {

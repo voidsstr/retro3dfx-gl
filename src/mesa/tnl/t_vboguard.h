@@ -84,7 +84,9 @@ typedef unsigned long long tnlv_u64;
  * value); 0 = not an array type. GL_DOUBLE counts: glVertexPointer and
  * glTexCoordPointer take it, and Mesa's _mesa_sizeof_type (main/image.c)
  * does not know it - a guard built on that would drop every valid double
- * position array in a buffer object. */
+ * position array in a buffer object. 0x9999 is Mesa's own GL_BOOLEAN, the type
+ * glEdgeFlagPointer stores (main/varray.c): one GLboolean, a byte - without it
+ * every edge-flag array in a buffer object read its current value (review). */
 static __inline unsigned int
 tnlv_type_size(unsigned int type)
 {
@@ -95,6 +97,7 @@ tnlv_type_size(unsigned int type)
    case 0x1406u: return 4;                 /* GL_FLOAT */
    case 0x140Au: return 8;                 /* GL_DOUBLE */
    case 0x140Bu: return 2;                 /* GL_HALF_FLOAT_ARB */
+   case 0x9999u: return 1;                 /* Mesa's GL_BOOLEAN (edge flags) */
    default: return 0;
    }
 }
@@ -161,7 +164,8 @@ tnlv_word(const char *e, const char *w)
 }
 
 /* RETROGL_VBO (NULL = unset) -> TNLV_VBO_*; *known = 0 for a value that is
- * none of the words (that value means the default, TNLV_VBO_DOOM3) */
+ * none of the words (that value means the default, TNLV_VBO_DOOM3). "all" and
+ * "none" are RETROGL_EMULATE's words for every process and no process. */
 static __inline int
 tnlv_vbo_mode(const char *e, int *known)
 {
@@ -170,10 +174,10 @@ tnlv_vbo_mode(const char *e, int *known)
    if (!e || tnlv_word(e, "") || tnlv_word(e, "doom3"))
       mode = TNLV_VBO_DOOM3;
    else if (tnlv_word(e, "1") || tnlv_word(e, "on") || tnlv_word(e, "yes")
-            || tnlv_word(e, "true"))
+            || tnlv_word(e, "true") || tnlv_word(e, "all"))
       mode = TNLV_VBO_ON;
    else if (tnlv_word(e, "0") || tnlv_word(e, "off") || tnlv_word(e, "no")
-            || tnlv_word(e, "false"))
+            || tnlv_word(e, "false") || tnlv_word(e, "none"))
       mode = TNLV_VBO_OFF;
    else
       k = 0;
