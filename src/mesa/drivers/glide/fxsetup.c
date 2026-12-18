@@ -430,6 +430,7 @@ fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t va
  * ===================================================================== */
 int fxem_mode_cur = -1, fxem_known = 1, fxem_exe_d3 = 0, fxem_scope = 0;
 int fxd3_mode_cur = -1, fxd3_known = 1, fxcm_mode_cur = -1, fxcm_known = 1;
+int fxcm_cfg = FXCM_DOOM3;   /* [retro3dfx 0.1.99] RETROGL_CUBEMAP as written (FXCM_*), before the scope */
 int fxs2_mode_cur = -1, fxs2_known = 1, fxzb_mode_cur = -1, fxzb_known = 1;
 float fxaalb_cur = 0.0f;     /* RETROGL_AA_LOD_BIAS (fxdoom3.h fxaalb_bias) */
 int fxaalb_known = 1;
@@ -478,7 +479,10 @@ fxDoom3ReadSwitches(void)
    fxem_scope = fxem_in_scope(fxem_mode_cur, fxem_exe_d3);
    fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
    fxd3p_mode_cur = fxd3p_mode(getenv("RETROGL_DOT3PAL"), &fxd3p_known);
-   fxcm_mode_cur = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
+   /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
+    * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
+   fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
+   fxcm_mode_cur = fxcm_active(fxcm_cfg, fxem_scope);
    fxs2_mode_cur = fxdm_onoff(getenv("RETROGL_STENCIL2S"), &fxs2_known);
    fxzb_mode_cur = fxdm_onoff(getenv("RETROGL_ZBIAS"), &fxzb_known);
    fxaalb_cur = fxaalb_bias(getenv("RETROGL_AA_LOD_BIAS"), &fxaalb_known);

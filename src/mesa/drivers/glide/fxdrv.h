@@ -973,6 +973,7 @@ extern int TDFX_DEBUG;
 #define FXD3_KEY_VALID 0x1000000u
 extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
 extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
+extern int fxcm_cfg;         /* [0.1.99] RETROGL_CUBEMAP as written; fxcm_mode_cur is the mode it runs in */
 extern int fxs2_mode_cur, fxs2_known, fxzb_mode_cur, fxzb_known;
 extern float fxaalb_cur;     /* RETROGL_AA_LOD_BIAS: the bias forced under AA (0 = none) */
 extern int fxaalb_known;

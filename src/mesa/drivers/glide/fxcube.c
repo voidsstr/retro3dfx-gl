@@ -2,9 +2,10 @@
  * card face by face. The decisions (which face, the projective coordinates,
  * the split, the batching order, the depth rule of a split piece) are in
  * fxcube.h, which the host tests compile; this file is the driver around
- * them. Off unless RETROGL_CUBEMAP=face (fxdoom3.h): with the default
- * ("skip") none of it runs - no hidden texture is made, no draw reaches the
- * binner. Design note: voodoo-cleanroom/docs/research/doom3-v5/
+ * them. On where RETROGL_CUBEMAP resolves to face (fxdoom3.h fxcm_active:
+ * "face", or since 0.1.99 the default "doom3" inside RETROGL_EMULATE's scope);
+ * under "skip" none of it runs - no hidden texture is made, no draw reaches
+ * the binner. Design note: voodoo-cleanroom/docs/research/doom3-v5/
  * impl-cubeface.md.
  *
  * Storage. Each face of a cube texture is ALSO stored as a hidden 2D texture

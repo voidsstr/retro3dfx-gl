@@ -948,8 +948,12 @@ fxMesaCreateContext(GLuint win,
          fxd3_mode_cur == FXD3_SKIP ? "skip" : fxd3_mode_cur == FXD3_OFF ? "0"
          : fxd3_mode_cur == FXD3_DRAW ? "draw" : "vertex",
          fxd3_known ? "" : " [unknown: vertex]",
-         fxcm_mode_cur == FXCM_OFF ? "0" : fxcm_mode_cur == FXCM_FACE ? "face" : "skip",
-         fxcm_known ? "" : " [unknown: skip]",
+         /* [retro3dfx 0.1.99] the value, and for "doom3" the mode it runs in */
+         fxcm_cfg == FXCM_DOOM3
+         ? (fxcm_mode_cur == FXCM_FACE ? "doom3 (face: in RETROGL_EMULATE's scope)"
+                                       : "doom3 (skip: not in RETROGL_EMULATE's scope)")
+         : fxcm_mode_cur == FXCM_OFF ? "0" : fxcm_mode_cur == FXCM_FACE ? "face" : "skip",
+         fxcm_known ? "" : " [unknown: the default (doom3) applies]",
          fxs2_mode_cur == FXDM_ON, fxs2_known ? "" : " [unknown: 1]",
          fxMesa->haveHwStencil ? "" : " (no hardware stencil in this pixel format: not advertised)",
          fxzb_mode_cur == FXDM_ON, fxzb_known ? "" : " [unknown: 1]");
