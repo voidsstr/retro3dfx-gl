@@ -1500,6 +1500,9 @@ static void fxRunPipeline( GLcontext *ctx )
     * all of it up from the state it is drawn with; a clear, bitmap or pixel
     * path calls fxSetupFXUnits itself. */
    if (fxMesa->d3state == FXD3S_SKIP && !fxMesa->fallback) {
+      /* [0.1.100] fxtexreval.h: the bits stay for the next draw that is
+       * drawn; a check that ran here is followed there */
+      fxMesa->trHolds = fxtr_holds_after(fxMesa->trHolds, trIIH, 0, 0, fxMesa->fallback);
       if (fxMesa->d3why == 1)
          fxd3_skipped++;
       else if (fxMesa->d3why == 2)
@@ -1514,9 +1517,6 @@ static void fxRunPipeline( GLcontext *ctx )
          fxcf_paletted++;
       else
          fxcm_skipped++;
-      /* [0.1.100] fxtexreval.h: the bits stay for the next draw that is
-       * drawn; a check that ran here is followed there */
-      fxMesa->trHolds = fxtr_holds_after(fxMesa->trHolds, trIIH, 0, 0, fxMesa->fallback);
       return;
    }
 
