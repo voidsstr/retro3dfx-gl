@@ -1031,12 +1031,11 @@ extern void fxcfRenderStart(GLcontext *ctx);
 extern void fxcfLeaveTriangles(GLcontext *ctx);   /* [0.1.94 review] fxtris.c fxRasterPrimitive */
 extern void fxcfRenderFinish(GLcontext *ctx);
 /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT (fxlsplit.h decisions, fxlsplit.c
- * driver; the counters for the totals line, fxapi.c). fxd3_vterms_norm:
+ * driver and its counters). fxd3_vterms_norm:
  * fxsetup.c fxd3PaletteForDraw put a normalisation-cube term per vertex in
  * this draw's colour array. */
 extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
-extern unsigned long fxls_draws, fxls_whole, fxls_noterms, fxls_tris, fxls_cut, fxls_pieces;
-extern unsigned long fxls_mids, fxls_clipfix, fxls_relaxed, fxls_lost;
+extern void fxlsLogTotals(void);   /* the totals line, at context destruction (fxapi.c) */
 extern void fxlsInstallRender(GLcontext *ctx,
                               void (*points)(GLcontext *ctx, GLuint first, GLuint last),
                               void (*line)(GLcontext *ctx, GLuint v1, GLuint v2));

@@ -1551,17 +1551,7 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxcf_lost);
    /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT (fxlsplit.c) */
    if (fxd3_mode_cur == FXD3_VERTEX && fxls_mode_cur == FXDM_ON)
-      rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 - %lu vertex-mode DOT3 draw(s) cut where "
-              "their light term needed it, %lu drawn as 0.1.99 drew them (a blend or alpha test, a "
-              "stencil write, a depth test the pieces could change, a multipass) and %lu without a "
-              "normalisation-cube term per vertex; %lu triangle(s), %lu of them cut (drawn whole, then "
-              "%lu piece(s) over it from %lu midpoint vertices), %lu piece batch(es) drawn LEQUAL "
-              "%d steps nearer with depth writes off (GL_EQUAL, GL_LEQUAL), %lu clip vertex(es) "
-              "given the term of their own light vector, %lu triangle(s) drawn as 0.1.99 did "
-              "(a vertex beyond the arrays)",
-              fxls_draws, fxls_whole, fxls_noterms, fxls_tris, fxls_cut, fxls_pieces, fxls_mids,
-              fxls_relaxed,
-              FXCF_SPLIT_BIAS, fxls_clipfix, fxls_lost);
+      fxlsLogTotals();
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",

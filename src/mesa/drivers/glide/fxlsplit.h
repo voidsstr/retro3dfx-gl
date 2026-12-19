@@ -25,6 +25,24 @@
  * midpoint differs from their mean - what the chip draws there - by more than
  * FXLS_RISE.
  *
+ * Every pixel the draw covers is drawn exactly once, by its triangle or by one
+ * piece of it - nothing is drawn under the pieces - so the cut is right under
+ * any blend. DOOM 3 needs that: its DOT3 pass is GL_DST_ALPHA, GL_ZERO (it
+ * multiplies the falloff the pass before it stored in the destination alpha),
+ * where a pixel drawn twice would be multiplied twice. The chip rounds a
+ * midpoint to its own grid, off the line between the edge's ends, and the
+ * pixels between the line and the rounded midpoint change hands. Across a
+ * shared edge the triangle there rounds the same midpoint, so they only move
+ * from one triangle to the other and are still drawn once. At an outline edge
+ * - no triangle across it in the draw, or one that faces the other way, i.e. a
+ * silhouette whose other side is culled - they would be drawn twice or missed,
+ * so an outline edge is never cut (fxls_start_level). Nor is an edge that
+ * more than one triangle of the draw runs the same way (a fin, a doubled
+ * face): one side would gain what two lose. Nor an edge of a triangle thinner
+ * than FXLS_MIN_ALT, whose rounded pieces could fold over. The draw's
+ * triangles are gathered into an edge set (fxls_set) before any of them is
+ * decided.
+ *
  * Everything here is Win32-free and Glide-free (a vertex is 16 words, the
  * GrVertex layout of fxglidew.h with FX_PACKEDCOLOR; fxlsplit.c checks the
  * layout at compile time), so the host test includes this header as it is.
@@ -38,6 +56,7 @@
 #define FXLS_MIN_LEN2 64.0f    /* an edge shorter than 8 px stays whole */
 #define FXLS_SPREAD   0.25f    /* the two terms along the edge differ by more */
 #define FXLS_RISE     0.05f    /* the midpoint's term is off the drawn mean by more */
+#define FXLS_MIN_ALT  2.0f     /* a triangle lower than this over its longest edge stays whole */
 
 /* RETROGL_LIGHTSPLIT is read with fxdoom3.h fxdm_onoff (default on) in fxsetup.c */
 
@@ -50,17 +69,15 @@
 #define FXLS_GL_EQUAL   0x0202u
 #define FXLS_GL_LEQUAL  0x0203u
 #define FXLS_GL_ALWAYS  0x0207u
-#define FXLS_GL_ZERO                     0x0000u
-#define FXLS_GL_ONE                      0x0001u
-#define FXLS_GL_SRC_COLOR                0x0300u
-#define FXLS_GL_ONE_MINUS_SRC_COLOR      0x0301u
-#define FXLS_GL_SRC_ALPHA                0x0302u
-#define FXLS_GL_ONE_MINUS_SRC_ALPHA      0x0303u
-#define FXLS_GL_CONSTANT_COLOR           0x8001u
-#define FXLS_GL_ONE_MINUS_CONSTANT_COLOR 0x8002u
-#define FXLS_GL_CONSTANT_ALPHA           0x8003u
-#define FXLS_GL_ONE_MINUS_CONSTANT_ALPHA 0x8004u
-#define FXLS_GL_FUNC_ADD                 0x8006u
+
+/* why a candidate draw is drawn as 0.1.99 drew it (fxls_refusal); 0 = it is cut */
+#define FXLS_WHY_CUT    0
+#define FXLS_WHY_WALKS  1   /* its vertices are walked twice (two-sided stencil, colour sum) */
+#define FXLS_WHY_DEPTH  2   /* a stencil write, or a depth state the pieces could change */
+#define FXLS_WHY_RGB    3   /* it writes colour */
+#define FXLS_WHY_ATEST  4   /* the alpha test */
+#define FXLS_WHY_ARRAYS 5   /* the light vectors cannot be held (fxlsplit.c: memory, too many vertices) */
+#define FXLS_WHY_N      6
 
 /* a GrVertex as 16 words (fxglidew.h, FX_PACKEDCOLOR): x, y, ooz, oow, the
  * packed B G R A colour, the two TMUs' sow/tow/oow, fog, the packed specular,
@@ -225,41 +242,27 @@ fxls_mid_vertex(const fxls_vtx *a, const fxls_vtx *b, float tm, fxls_vtx *m)
    m->b[FXLS_PARGB * 4 + 3] = fxls_pack(tm);   /* B, G, R, A: the alpha is byte 3 */
 }
 
-/* 1 when a source blend factor does not read the destination */
+/* Whether a candidate draw is cut, by its state: FXLS_WHY_CUT, or the first
+ * reason it is not. The blend is not asked: every pixel is drawn once
+ * (above). Colour is: a piece drawn relaxed (fxls_depth_plan) can pass where a
+ * nearer surface lies within FXCF_SPLIT_BIAS of it. DOOM 3's pass writes the
+ * alpha alone, which it uses as scratch - every interaction stores it in its
+ * falloff pass and reads it in its diffuse pass, both GL_EQUAL on whole
+ * triangles, over the same pixels - so a relaxed piece's write there is never
+ * read; in a colour it would show. The alpha test is not wanted: no DOT3 draw
+ * of DOOM 3's uses it. */
 static __inline int
-fxls_src_factor_ok(unsigned int f)
+fxls_refusal(int walks_twice, int plan, int write_rgb, int alpha_test)
 {
-   switch (f) {
-   case FXLS_GL_ZERO: case FXLS_GL_ONE:
-   case FXLS_GL_SRC_COLOR: case FXLS_GL_ONE_MINUS_SRC_COLOR:
-   case FXLS_GL_SRC_ALPHA: case FXLS_GL_ONE_MINUS_SRC_ALPHA:
-   case FXLS_GL_CONSTANT_COLOR: case FXLS_GL_ONE_MINUS_CONSTANT_COLOR:
-   case FXLS_GL_CONSTANT_ALPHA: case FXLS_GL_ONE_MINUS_CONSTANT_ALPHA:
-      return 1;
-   }
-   return 0;
-}
-
-/* Whether a pixel drawn twice - the whole triangle, then a piece over it -
- * ends as it would drawn once by the piece: blending off, or a blend that
- * ignores the destination in every channel the draw writes (FUNC_ADD, the
- * destination factor ZERO, a source factor that does not read it). DOOM 3
- * keeps GL_BLEND on and draws its DOT3 pass ONE, ZERO, so the enable alone
- * would refuse every draw. */
-static __inline int
-fxls_overwrites(int blend, unsigned int eq_rgb, unsigned int eq_a,
-                unsigned int src_rgb, unsigned int dst_rgb,
-                unsigned int src_a, unsigned int dst_a, int write_rgb, int write_a)
-{
-   if (!blend)
-      return 1;
-   if (write_rgb && (eq_rgb != FXLS_GL_FUNC_ADD || dst_rgb != FXLS_GL_ZERO
-                     || !fxls_src_factor_ok(src_rgb)))
-      return 0;
-   if (write_a && (eq_a != FXLS_GL_FUNC_ADD || dst_a != FXLS_GL_ZERO
-                   || !fxls_src_factor_ok(src_a)))
-      return 0;
-   return 1;
+   if (walks_twice)
+      return FXLS_WHY_WALKS;
+   if (plan == FXLS_NO)
+      return FXLS_WHY_DEPTH;
+   if (write_rgb)
+      return FXLS_WHY_RGB;
+   if (alpha_test)
+      return FXLS_WHY_ATEST;
+   return FXLS_WHY_CUT;
 }
 
 /* A draw's depth plan: whether its triangles may be cut, and how the pieces'
@@ -267,21 +270,195 @@ fxls_overwrites(int blend, unsigned int eq_rgb, unsigned int eq_a,
  * it can miss the depth an earlier pass of the same surface stored (fxcube.h
  * FXCF_SPLIT_BIAS). Under GL_EQUAL, and GL_LEQUAL without depth writes - DOOM
  * 3's interaction passes - a piece is drawn LEQUAL that many steps nearer with
- * depth writes off, as the face binner draws its split pieces. A draw that
- * writes depth under any other test, or writes the stencil (a piece could pass
- * where the triangle would not), is drawn whole. */
+ * depth writes off, as the face binner draws its split pieces (under GL_EQUAL a
+ * depth write stores what was there, so leaving it off changes nothing). A
+ * draw that writes depth under any other test - the pieces would store their
+ * own rounding of it, which a later GL_EQUAL pass of whole triangles can miss -
+ * or writes the stencil (a piece could pass where the triangle would not), is
+ * drawn whole. */
 static __inline int
 fxls_depth_plan(int depth_test, int depth_mask, unsigned depth_func, int stencil_writes)
 {
    if (stencil_writes)
       return FXLS_NO;
-   if (!depth_test || depth_func == FXLS_GL_ALWAYS)
+   if (!depth_test)
       return FXLS_PLAIN;
    if (depth_func == FXLS_GL_EQUAL)
       return FXLS_RELAX;
    if (depth_func == FXLS_GL_LEQUAL && !depth_mask)
       return FXLS_RELAX;
+   if (depth_func == FXLS_GL_ALWAYS && !depth_mask)
+      return FXLS_PLAIN;
    return FXLS_NO;
+}
+
+/* The edge set: the long edges (fxls_edge_long at level 0) of the triangles
+ * gathered for one cut, each filed as (from, to, facing) with the number of
+ * triangles that filed it, 1 or "more". A triangle's edge is shared when the
+ * set holds it once, and once the other way round under the same facing - one
+ * consistently wound neighbour that faces the same way. Open addressing,
+ * slots stamped with the set's generation, so starting a set is one
+ * increment. FXLS_SET_TRIS triangles file at most 3 x FXLS_SET_TRIS edges, 3/8
+ * of the slots, so a probe always ends. Vertex indices fit 15 bits each
+ * (fxlsplit.c refuses a draw with more vertices). */
+#define FXLS_SET_BITS  12
+#define FXLS_SET_SIZE  (1u << FXLS_SET_BITS)
+#define FXLS_SET_TRIS  512u
+#define FXLS_MAX_VERTS 32768u
+
+typedef struct {
+   unsigned int key[FXLS_SET_SIZE];
+   unsigned int gen[FXLS_SET_SIZE];
+   unsigned char many[FXLS_SET_SIZE];   /* filed more than once */
+   unsigned int cur;
+} fxls_set;
+
+static __inline unsigned int
+fxls_edge_key(unsigned int from, unsigned int to, int facing)
+{
+   return (from << 16) | (to << 1) | (unsigned int) (facing & 1);
+}
+
+static __inline unsigned int
+fxls_slot(unsigned int key)
+{
+   return (key * 2654435761u) >> (32 - FXLS_SET_BITS);
+}
+
+/* an empty set; a set never started is zeroed, generation 0, which this
+ * moves off before anything is filed */
+static __inline void
+fxls_set_begin(fxls_set *s)
+{
+   if (++s->cur == 0) {
+      unsigned int i;
+      for (i = 0; i < FXLS_SET_SIZE; i++)
+         s->gen[i] = 0;
+      s->cur = 1;
+   }
+}
+
+/* files key `times` times (1, or 2 to mark it "more" at once) */
+static __inline void
+fxls_set_add(fxls_set *s, unsigned int key, int times)
+{
+   unsigned int i = fxls_slot(key);
+   while (s->gen[i] == s->cur) {
+      if (s->key[i] == key) {
+         s->many[i] = 1;
+         return;
+      }
+      i = (i + 1) & (FXLS_SET_SIZE - 1);
+   }
+   s->gen[i] = s->cur;
+   s->key[i] = key;
+   s->many[i] = (unsigned char) (times > 1);
+}
+
+/* how often key was filed: 0, 1, or 2 for more than once */
+static __inline int
+fxls_set_count(const fxls_set *s, unsigned int key)
+{
+   unsigned int i = fxls_slot(key);
+   while (s->gen[i] == s->cur) {
+      if (s->key[i] == key)
+         return s->many[i] ? 2 : 1;
+      i = (i + 1) & (FXLS_SET_SIZE - 1);
+   }
+   return 0;
+}
+
+/* the way a triangle faces on screen: 1 or 0 by the sign of its area, -1 when
+ * it has none (the chip draws nothing; its edges are not filed) */
+static __inline int
+fxls_facing(const fxls_vtx *a, const fxls_vtx *b, const fxls_vtx *c)
+{
+   const float ar = (b->f[FXLS_X] - a->f[FXLS_X]) * (c->f[FXLS_Y] - a->f[FXLS_Y])
+                  - (c->f[FXLS_X] - a->f[FXLS_X]) * (b->f[FXLS_Y] - a->f[FXLS_Y]);
+   return ar > 0.0f ? 1 : ar < 0.0f ? 0 : -1;
+}
+
+/* At least FXLS_MIN_ALT high over its longest edge: each cut at most halves
+ * a triangle's least height, so after FXLS_DEPTH cuts every piece is still
+ * FXLS_MIN_ALT / 4 high - far more than the chip moves a vertex rounding it
+ * (1/16 px), so no rounded piece folds over its neighbours. */
+static __inline int
+fxls_thick(const fxls_vtx *a, const fxls_vtx *b, const fxls_vtx *c)
+{
+   const float abx = b->f[FXLS_X] - a->f[FXLS_X], aby = b->f[FXLS_Y] - a->f[FXLS_Y];
+   const float bcx = c->f[FXLS_X] - b->f[FXLS_X], bcy = c->f[FXLS_Y] - b->f[FXLS_Y];
+   const float cax = a->f[FXLS_X] - c->f[FXLS_X], cay = a->f[FXLS_Y] - c->f[FXLS_Y];
+   const float ar = abx * (-cay) - (-cax) * aby;        /* twice the area */
+   float m = abx * abx + aby * aby, t;
+
+   t = bcx * bcx + bcy * bcy;
+   if (t > m) m = t;
+   t = cax * cax + cay * cay;
+   if (t > m) m = t;
+   return ar * ar >= FXLS_MIN_ALT * FXLS_MIN_ALT * m;
+}
+
+/* Files the long edges of the triangle (ia, ib, ic), vertices a, b, c, which
+ * faces `facing`. A thin one (fxls_thick) files them as "more than once", so
+ * no triangle cuts an edge it shares with one - nor does it cut its own. */
+static __inline void
+fxls_set_file(fxls_set *s, unsigned int ia, unsigned int ib, unsigned int ic,
+              const fxls_node *a, const fxls_node *b, const fxls_node *c, int facing)
+{
+   int times;
+
+   if (facing < 0)
+      return;
+   times = fxls_thick(a->v, b->v, c->v) ? 1 : 2;
+   if (fxls_edge_long(a, b, 0))
+      fxls_set_add(s, fxls_edge_key(ia, ib, facing), times);
+   if (fxls_edge_long(b, c, 0))
+      fxls_set_add(s, fxls_edge_key(ib, ic, facing), times);
+   if (fxls_edge_long(c, a, 0))
+      fxls_set_add(s, fxls_edge_key(ic, ia, facing), times);
+}
+
+/* The level the edge (from, to) of a filed triangle starts at: 0 when it is
+ * shared - this triangle alone runs it this way and one triangle the other
+ * way, both thick (fxls_set_file), so the one across cuts it alike -
+ * FXLS_DEPTH otherwise, never cut, so the pieces cover the pixels the
+ * triangle did. The two triangles of an edge ask the same two questions, so
+ * they always agree. Two gathered in different sets each find the edge they
+ * share missing from their own, and both leave it whole. */
+static __inline int
+fxls_start_level(const fxls_set *s, unsigned int from, unsigned int to, int facing)
+{
+   if (facing < 0)
+      return FXLS_DEPTH;
+   return fxls_set_count(s, fxls_edge_key(from, to, facing)) == 1
+       && fxls_set_count(s, fxls_edge_key(to, from, facing)) == 1 ? 0 : FXLS_DEPTH;
+}
+
+/* The start levels of a gathered triangle's edges (fxls_split's lev[]): a
+ * short edge FXLS_DEPTH (never cut, whatever lies across it), a long one
+ * fxls_start_level's. Returns the mask of its long edges (bit k = edge k to
+ * k+1), for the counters. fxlsplit.c fxls_decide calls exactly this. */
+static __inline int
+fxls_start_levels(const fxls_set *s, unsigned int ia, unsigned int ib, unsigned int ic,
+                  const fxls_node *a, const fxls_node *b, const fxls_node *c, int facing,
+                  int lev[3])
+{
+   int longs = 0;
+
+   lev[0] = lev[1] = lev[2] = FXLS_DEPTH;
+   if (fxls_edge_long(a, b, 0)) {
+      longs |= 1;
+      lev[0] = fxls_start_level(s, ia, ib, facing);
+   }
+   if (fxls_edge_long(b, c, 0)) {
+      longs |= 2;
+      lev[1] = fxls_start_level(s, ib, ic, facing);
+   }
+   if (fxls_edge_long(c, a, 0)) {
+      longs |= 4;
+      lev[2] = fxls_start_level(s, ic, ia, facing);
+   }
+   return longs;
 }
 
 /* The most one triangle can make: 3 + 4 x 3 midpoint vertices (two children

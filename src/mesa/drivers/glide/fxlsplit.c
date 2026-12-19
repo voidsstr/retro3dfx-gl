@@ -11,23 +11,27 @@
  * The render start (fxvb.c fxCheckTexSizes, after fxsetup.c
  * fxd3PaletteForDraw has put the per-vertex terms in the colour array) decides
  * whether this draw is cut at all: DOOM 3's normalisation cube, a light vector
- * per vertex, no blending, and a depth state the pieces cannot change
- * (fxls_depth_plan). Then it copies each vertex's light vector and wraps tnl's
- * clip interpolation, so a vertex the frustum clip makes gets its light vector
- * - and the term of THAT vector, where 0.1.99 drew the chip's interpolation of
- * the two terms.
+ * per vertex, a depth state the pieces cannot change (fxls_depth_plan), no
+ * colour written (fxls_refusal). Then it copies each vertex's light vector and
+ * wraps tnl's clip interpolation, so a vertex the frustum clip makes gets its
+ * light vector - and the term of THAT vector, where 0.1.99 drew the chip's
+ * interpolation of the two terms.
  *
- * Drawing. A triangle with no edge to cut joins the draw's own batch, pointers
- * to its vertices as the fast path sends them. A triangle that is cut joins it
- * too, WHOLE - an underlay - and its pieces go to a second batch drawn after
- * it: every pixel the pieces cover gets their term, and a pixel they miss (an
- * edge the triangle across it did not cut, where the chip's rounding of a
- * midpoint opens a gap) keeps the whole triangle's, i.e. 0.1.99's, never the
- * last light's. The pieces are drawn LEQUAL FXCF_SPLIT_BIAS steps nearer with
- * depth writes off where the draw tests EQUAL (DOOM 3's interaction passes),
- * the face binner's relax (fxcube.h). The batches are drawn - the draw's own
- * first, then the pieces - when one fills, when the draw goes on to points or
- * lines (fxlsLeaveTriangles) and at the render finish.
+ * Drawing. Triangles are gathered first, up to FXLS_SET_TRIS, their long edges
+ * filed in an edge set (fxlsplit.h fxls_set), and decided when the set is
+ * whole: an edge is cut only when the triangle across it is in the same set
+ * and faces the same way (fxls_start_level), so the pieces cover exactly the
+ * pixels the draw did, each once. A triangle with no edge to cut joins the
+ * draw's own batch, pointers to its vertices as the fast path sends them; a
+ * cut one is replaced by its pieces, in a second batch. Nothing is drawn under
+ * the pieces: DOOM 3's DOT3 pass multiplies the destination alpha, so a pixel
+ * drawn twice would be wrong. The pieces are drawn LEQUAL FXCF_SPLIT_BIAS
+ * steps nearer with depth writes off where the draw tests EQUAL (DOOM 3's
+ * interaction passes), the face binner's relax (fxcube.h). The gathered
+ * triangles are decided and drawn - the draw's own batch first, then the
+ * pieces, the order a multiply does not see - when the set fills, when the
+ * draw goes on to points or lines (fxlsLeaveTriangles) and at the render
+ * finish; a batch that fills on the way is drawn then.
  */
 
 #ifdef HAVE_CONFIG_H
@@ -47,6 +51,7 @@
 #include "fxdrv.h"
 #include "fxcube.h"     /* FXCF_SPLIT_BIAS */
 #include "fxlsplit.h"
+#include "fxrlog.h"     /* rgl_log: the totals line */
 
 /* the GrVertex layout fxlsplit.h reads (fxglidew.h, FX_PACKEDCOLOR) */
 typedef char fxls_check_size[sizeof(GrVertex) == sizeof(fxls_vtx) ? 1 : -1];
@@ -57,20 +62,28 @@ typedef char fxls_check_pargb[offsetof(GrVertex, pargb) == FXLS_PARGB * 4 ? 1 : 
 typedef char fxls_check_pspec[offsetof(GrVertex, pspec) == FXLS_PSPEC * 4 ? 1 : -1];
 
 int fxls_mode_cur = -1, fxls_known = 1;
-unsigned long fxls_draws;     /* draws cut where their light term needed it */
-unsigned long fxls_whole;     /* candidates drawn as 0.1.99 drew them: their state (fxls_depth_plan, blend, alpha test, multipass) */
-unsigned long fxls_noterms;   /* candidates without a normalisation-cube term per vertex (a constant light vector, another cube) */
-unsigned long fxls_tris;      /* triangles of the cut draws */
-unsigned long fxls_cut;       /* ... cut (drawn whole first, then their pieces) */
-unsigned long fxls_pieces;    /* pieces drawn */
-unsigned long fxls_mids;      /* midpoint vertices made */
-unsigned long fxls_clipfix;   /* clip vertices given the term of their own light vector */
-unsigned long fxls_relaxed;   /* piece batches drawn LEQUAL FXCF_SPLIT_BIAS nearer, depth writes off */
-unsigned long fxls_lost;      /* triangles drawn as 0.1.99 drew them: a vertex beyond the arrays */
+static unsigned long fxls_draws;     /* draws cut where their light term needed it */
+static unsigned long fxls_why[FXLS_WHY_N]; /* candidates drawn as 0.1.99 drew them, by fxls_refusal's reason */
+static unsigned long fxls_noterms;   /* candidates without a normalisation-cube term per vertex (a constant light vector, another cube) */
+static unsigned long fxls_tris;      /* triangles of the cut draws */
+static unsigned long fxls_cut;       /* ... cut (replaced by their pieces) */
+static unsigned long fxls_shared;    /* long edges with the triangle across them in the same set: may be cut */
+static unsigned long fxls_outline;   /* long edges without: left whole (fxls_start_level) */
+static unsigned long fxls_sets;      /* edge sets decided */
+static unsigned long fxls_pieces;    /* pieces drawn */
+static unsigned long fxls_mids;      /* midpoint vertices made */
+static unsigned long fxls_clipfix;   /* clip vertices given the term of their own light vector */
+static unsigned long fxls_relaxed;   /* piece batches drawn LEQUAL FXCF_SPLIT_BIAS nearer, depth writes off */
+static unsigned long fxls_lost;      /* triangles drawn at once as 0.1.99 drew them: the gather could not hold them (fxls_now) */
 
 #define FXLS_OWN_MAX   768        /* pointers in the draw's own batch: a multiple of 3 */
 #define FXLS_PIECE_MAX 1536       /* pointers in the pieces' batch */
 #define FXLS_POOL      1024       /* midpoint vertices */
+#define FXLS_CV_MAX    1024       /* clip vertices held for one set */
+#define FXLS_CV_BASE   16384u     /* the gather index of the first: above every VB index */
+#define FXLS_POLY_MAX  32         /* vertices of a clipped polygon gathered (Mesa's most: 25) */
+/* every gather index fits an edge key's 15 bits (fxlsplit.h fxls_edge_key) */
+typedef char fxls_check_keys[FXLS_CV_BASE + FXLS_CV_MAX <= FXLS_MAX_VERTS ? 1 : -1];
 
 static struct {
    GLboolean active;          /* this draw is cut */
@@ -87,6 +100,17 @@ static void *fxls_own[FXLS_OWN_MAX];
 static GLuint fxls_own_n;
 static void *fxls_pc[FXLS_PIECE_MAX];
 static GLuint fxls_pc_n;
+static GLuint fxls_pend[FXLS_SET_TRIS][3];   /* the triangles gathered, as gather indices */
+static GLuint fxls_pend_n;
+static fxls_set fxls_edges;                  /* their long edges */
+/* Clip vertices copied out of the VB as their polygon arrives: Mesa's clipper
+ * makes each clipped primitive's new vertices from VB->Count again
+ * (t_vb_cliptmp.h, LastClipped = Count), so a triangle gathered with the slot
+ * itself would be drawn with the next primitive's vertex. A gather index below
+ * FXLS_CV_BASE is a VB vertex, the rest one of these. */
+static GrVertex *fxls_cv;
+static float (*fxls_cvl)[3];
+static GLuint fxls_cv_n;
 
 static GLboolean
 fxls_arrays(GLuint size)
@@ -105,6 +129,16 @@ fxls_arrays(GLuint size)
       if (!fxls_pool)
          return GL_FALSE;
    }
+   if (!fxls_cv) {
+      fxls_cv = (GrVertex *) ALIGN_MALLOC(FXLS_CV_MAX * sizeof(GrVertex), 32);
+      if (!fxls_cv)
+         return GL_FALSE;
+   }
+   if (!fxls_cvl) {
+      fxls_cvl = (float (*)[3]) MALLOC(FXLS_CV_MAX * 3 * sizeof(float));
+      if (!fxls_cvl)
+         return GL_FALSE;
+   }
    return GL_TRUE;
 }
 
@@ -118,6 +152,12 @@ fxlsFreeAll(void)
    if (fxls_pool)
       ALIGN_FREE(fxls_pool);
    fxls_pool = NULL;
+   if (fxls_cv)
+      ALIGN_FREE(fxls_cv);
+   fxls_cv = NULL;
+   if (fxls_cvl)
+      FREE(fxls_cvl);
+   fxls_cvl = NULL;
 }
 
 /* the chip's depth state for what is drawn: the draw's own, or the pieces'
@@ -144,7 +184,7 @@ fxls_chip(GLcontext *ctx, GLboolean relaxed)
 
 /* both batches, the draw's own first; then the pool is free again */
 static void
-fxls_flush(GLcontext *ctx)
+fxls_draw(GLcontext *ctx)
 {
    if (fxls_own_n) {
       fxls_chip(ctx, GL_FALSE);
@@ -171,50 +211,68 @@ fxls_own3(GrVertex *a, GrVertex *b, GrVertex *c)
    fxls_own[fxls_own_n++] = c;
 }
 
-/* a node for vertex e */
-static __inline void
-fxls_node_of(fxMesaContext fxMesa, GLuint e, fxls_node *n)
+/* the vertex and the light vector at gather index g */
+static __inline GrVertex *
+fxls_vert(fxMesaContext fxMesa, GLuint g)
 {
-   const GrVertex *v = fxMesa->verts + e;
+   return g >= FXLS_CV_BASE ? fxls_cv + (g - FXLS_CV_BASE) : fxMesa->verts + g;
+}
+
+static __inline const float *
+fxls_lvec(GLuint g)
+{
+   return g >= FXLS_CV_BASE ? fxls_cvl[g - FXLS_CV_BASE] : fxls_l[g];
+}
+
+/* a node for gather index g */
+static __inline void
+fxls_node_of(fxMesaContext fxMesa, GLuint g, fxls_node *n)
+{
+   const GrVertex *v = fxls_vert(fxMesa, g);
+   const float *l = fxls_lvec(g);
    n->v = (const fxls_vtx *) v;
-   n->l[0] = fxls_l[e][0];
-   n->l[1] = fxls_l[e][1];
-   n->l[2] = fxls_l[e][2];
+   n->l[0] = l[0];
+   n->l[1] = l[1];
+   n->l[2] = l[2];
    n->term = (float) v->pargb[3] * (1.0f / 255.0f);
 }
 
+/* decides every gathered triangle against the set they made, and starts the
+ * next set */
 static void
-fxls_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
+fxls_decide(GLcontext *ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
-   GrVertex *v = fxMesa->verts;
-   static const int lev0[3] = { 0, 0, 0 };
-   fxls_node n0, n1, n2;
+   GLuint t;
 
-   if (fxls_own_n + 3 > FXLS_OWN_MAX || fxls_pc_n + FXLS_TRI_PTRS > FXLS_PIECE_MAX
-       || fxls_pool_n + FXLS_TRI_MIDS > FXLS_POOL)
-      fxls_flush(ctx);
-   if (!fxls.active || e0 >= fxls_size || e1 >= fxls_size || e2 >= fxls_size) {
-      if (fxls.active)
-         fxls_lost++;
-      fxls_own3(v + e0, v + e1, v + e2);
-      return;
-   }
-   fxls_tris++;
-   fxls_node_of(fxMesa, e0, &n0);
-   fxls_node_of(fxMesa, e1, &n1);
-   fxls_node_of(fxMesa, e2, &n2);
-   /* the whole triangle in the draw's own batch either way: unsplit, it is
-    * the triangle; split, the underlay its pieces are drawn over */
-   fxls_own3(v + e0, v + e1, v + e2);
-   {
+   if (fxls_pend_n)
+      fxls_sets++;
+   for (t = 0; t < fxls_pend_n; t++) {
+      const GLuint e0 = fxls_pend[t][0], e1 = fxls_pend[t][1], e2 = fxls_pend[t][2];
+      fxls_node n0, n1, n2;
       fxls_sink s;
-      int made;
+      int lev[3], facing, made, longs, k;
+
+      if (fxls_own_n + 3 > FXLS_OWN_MAX || fxls_pc_n + FXLS_TRI_PTRS > FXLS_PIECE_MAX
+          || fxls_pool_n + FXLS_TRI_MIDS > FXLS_POOL)
+         fxls_draw(ctx);
+      fxls_node_of(fxMesa, e0, &n0);
+      fxls_node_of(fxMesa, e1, &n1);
+      fxls_node_of(fxMesa, e2, &n2);
+      facing = fxls_facing(n0.v, n1.v, n2.v);
+      longs = fxls_start_levels(&fxls_edges, e0, e1, e2, &n0, &n1, &n2, facing, lev);
+      for (k = 0; k < 3; k++)
+         if ((longs >> k) & 1) {
+            if (lev[k] == 0)
+               fxls_shared++;
+            else
+               fxls_outline++;
+         }
       s.pool = (fxls_vtx *) fxls_pool;
       s.pool_n = fxls_pool_n;
       s.out = fxls_pc;
       s.out_n = fxls_pc_n;
-      made = fxls_split(&n0, &n1, &n2, lev0, 1, &s);
+      made = fxls_split(&n0, &n1, &n2, lev, 1, &s);
       if (made) {
          fxls_cut++;
          fxls_pieces += made;
@@ -222,7 +280,69 @@ fxls_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
          fxls_pool_n = s.pool_n;
          fxls_pc_n = s.out_n;
       }
+      else
+         fxls_own3(fxls_vert(fxMesa, e0), fxls_vert(fxMesa, e1), fxls_vert(fxMesa, e2));
    }
+   fxls_pend_n = 0;
+}
+
+/* everything gathered, decided and drawn; the held clip vertices are free */
+static void
+fxls_flush(GLcontext *ctx)
+{
+   fxls_decide(ctx);
+   fxls_draw(ctx);
+   fxls_cv_n = 0;
+}
+
+/* a triangle drawn now as 0.1.99 drew it, under the draw's own depth state:
+ * for one the gather cannot hold (never expected - counted) */
+static void
+fxls_now(GLcontext *ctx, GrVertex *a, GrVertex *b, GrVertex *c)
+{
+   void *p[3];
+
+   fxls_lost++;
+   fxls_chip(ctx, GL_FALSE);
+   p[0] = a;
+   p[1] = b;
+   p[2] = c;
+   grDrawVertexArray(GR_TRIANGLES, 3, p);
+}
+
+/* gathers the triangle at gather indices (g0, g1, g2), the set having room */
+static void
+fxls_gather(GLcontext *ctx, GLuint g0, GLuint g1, GLuint g2)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   fxls_node n0, n1, n2;
+
+   if (fxls_pend_n == 0)
+      fxls_set_begin(&fxls_edges);
+   fxls_tris++;
+   fxls_pend[fxls_pend_n][0] = g0;
+   fxls_pend[fxls_pend_n][1] = g1;
+   fxls_pend[fxls_pend_n][2] = g2;
+   fxls_pend_n++;
+   fxls_node_of(fxMesa, g0, &n0);
+   fxls_node_of(fxMesa, g1, &n1);
+   fxls_node_of(fxMesa, g2, &n2);
+   fxls_set_file(&fxls_edges, g0, g1, g2, &n0, &n1, &n2, fxls_facing(n0.v, n1.v, n2.v));
+}
+
+/* a triangle of VB vertices - unclipped, or half of a quad */
+static void
+fxls_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   if (!fxls.active || e0 >= fxls_size || e1 >= fxls_size || e2 >= fxls_size) {
+      fxls_now(ctx, fxMesa->verts + e0, fxMesa->verts + e1, fxMesa->verts + e2);
+      return;
+   }
+   if (fxls_pend_n == FXLS_SET_TRIS)
+      fxls_flush(ctx);
+   fxls_gather(ctx, e0, e1, e2);
 }
 
 static void
@@ -239,13 +359,48 @@ fxls_quad(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2, GLuint e3)
    fxls_tri(ctx, e3, e1, e2);
 }
 
-/* a frustum-clipped polygon as fxFastRenderClippedPoly draws it: a fan */
+/* a frustum-clipped polygon as fxFastRenderClippedPoly draws it: a fan. Its
+ * new vertices are copied out now (fxls_cv), the whole fan into one set. */
 static void
 fxls_clipped_poly(GLcontext *ctx, const GLuint *elts, GLuint n)
 {
-   GLuint i;
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   const GLuint count = TNL_CONTEXT(ctx)->vb.Count;
+   GLuint g[FXLS_POLY_MAX], i, fresh = 0;
+
+   if (n < 3)
+      return;
+   for (i = 0; i < n; i++)
+      if (elts[i] >= count)
+         fresh++;
+   if (!fxls.active || n > FXLS_POLY_MAX || fresh > FXLS_CV_MAX) {
+      for (i = 2; i < n; i++)
+         fxls_now(ctx, fxMesa->verts + elts[0], fxMesa->verts + elts[i - 1],
+                  fxMesa->verts + elts[i]);
+      return;
+   }
+   for (i = 0; i < n; i++)
+      if (elts[i] >= fxls_size) {
+         for (i = 2; i < n; i++)
+            fxls_now(ctx, fxMesa->verts + elts[0], fxMesa->verts + elts[i - 1],
+                     fxMesa->verts + elts[i]);
+         return;
+      }
+   if (fxls_pend_n + (n - 2) > FXLS_SET_TRIS || fxls_cv_n + fresh > FXLS_CV_MAX)
+      fxls_flush(ctx);
+   for (i = 0; i < n; i++) {
+      if (elts[i] < count) {
+         g[i] = elts[i];
+         continue;
+      }
+      fxls_cv[fxls_cv_n] = fxMesa->verts[elts[i]];
+      fxls_cvl[fxls_cv_n][0] = fxls_l[elts[i]][0];
+      fxls_cvl[fxls_cv_n][1] = fxls_l[elts[i]][1];
+      fxls_cvl[fxls_cv_n][2] = fxls_l[elts[i]][2];
+      g[i] = FXLS_CV_BASE + fxls_cv_n++;
+   }
    for (i = 2; i < n; i++)
-      fxls_tri(ctx, elts[0], elts[i - 1], elts[i]);
+      fxls_gather(ctx, g[0], g[i - 1], g[i]);
 }
 
 /* the clip interpolation, wrapped: a vertex the frustum clip makes gets its
@@ -305,7 +460,7 @@ fxlsRenderStart(GLcontext *ctx)
    fxls.active = GL_FALSE;
    fxls.chipRelaxed = GL_FALSE;
    fxls.next = NULL;
-   fxls_own_n = fxls_pc_n = fxls_pool_n = 0;
+   fxls_own_n = fxls_pc_n = fxls_pool_n = fxls_pend_n = fxls_cv_n = 0;
    if (fxMesa->d3state != FXD3S_DOT3 && fxMesa->d3state != FXD3S_DOT3V)
       return GL_FALSE;
    if (!fxd3_vterms_norm || !tc || !tc->data || tc->size < 3 || !tc->stride) {
@@ -320,24 +475,19 @@ fxlsRenderStart(GLcontext *ctx)
       const int plan = fxls_depth_plan(ztest, ctx->Depth.Mask, ctx->Depth.Func, swrite);
       const int wrgb = ctx->Color.ColorMask[RCOMP] || ctx->Color.ColorMask[GCOMP]
                     || ctx->Color.ColorMask[BCOMP];
-      /* the whole triangle and its pieces both write the pixels they share:
-       * only the last write may count (no blend that reads the destination,
-       * no alpha test - a piece it refused would leave the whole triangle's
-       * value); one walk of the vertices (a multipass draw changes its state
-       * between walks, with the batches still held) */
-      if (plan == FXLS_NO || fxMesa->s2split || tnl->Driver.Render.Multipass
-          || ctx->Color.AlphaEnabled
-          || !fxls_overwrites(ctx->Color.BlendEnabled, ctx->Color.BlendEquationRGB,
-                              ctx->Color.BlendEquationA, ctx->Color.BlendSrcRGB,
-                              ctx->Color.BlendDstRGB, ctx->Color.BlendSrcA, ctx->Color.BlendDstA,
-                              wrgb, ctx->Color.ColorMask[ACOMP] != 0)) {
-         fxls_whole++;
+      /* one walk of the vertices (a multipass draw changes its state between
+       * walks, with the gathered triangles still held) */
+      const int why = fxls_refusal(fxMesa->s2split || tnl->Driver.Render.Multipass != NULL,
+                                   plan, wrgb, ctx->Color.AlphaEnabled);
+      if (why != FXLS_WHY_CUT) {
+         fxls_why[why]++;
          return GL_FALSE;
       }
       fxls.relax = plan == FXLS_RELAX && ztest ? GL_TRUE : GL_FALSE;
    }
-   if (!fxls_arrays(VB->Size) || tnl->Driver.Render.Interp == fxls_interp) {
-      fxls_whole++;
+   if (VB->Size > FXLS_CV_BASE || !fxls_arrays(VB->Size)
+       || tnl->Driver.Render.Interp == fxls_interp) {
+      fxls_why[FXLS_WHY_ARRAYS]++;
       return GL_FALSE;
    }
    for (i = 0; i < count; i++) {
@@ -359,6 +509,27 @@ void
 fxlsLeaveTriangles(GLcontext *ctx)
 {
    fxls_flush(ctx);
+}
+
+/* fxapi.c, at context destruction: what the light split did, every reason a
+ * candidate was drawn as 0.1.99 drew it counted on its own */
+void
+fxlsLogTotals(void)
+{
+   rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 - %lu vertex-mode DOT3 draw(s) cut where "
+           "their light term needed it; drawn as 0.1.99 drew them: %lu walked twice (two-sided "
+           "stencil, colour sum), %lu for a stencil write or a depth test the pieces could "
+           "change, %lu writing colour, %lu alpha-tested, %lu whose light vectors could not be "
+           "held, %lu without a normalisation-cube term per vertex; %lu triangle(s) in %lu edge "
+           "set(s), long edges %lu shared and %lu outline (left whole), %lu triangle(s) cut "
+           "into %lu piece(s) with %lu midpoint vertices, nothing drawn under them; %lu piece "
+           "batch(es) drawn LEQUAL %d steps nearer with depth writes off (GL_EQUAL, GL_LEQUAL); "
+           "%lu clip vertex(es) given the term of their own light vector; %lu triangle(s) drawn "
+           "at once as 0.1.99 did (the gather could not hold them)",
+           fxls_draws, fxls_why[FXLS_WHY_WALKS], fxls_why[FXLS_WHY_DEPTH],
+           fxls_why[FXLS_WHY_RGB], fxls_why[FXLS_WHY_ATEST], fxls_why[FXLS_WHY_ARRAYS],
+           fxls_noterms, fxls_tris, fxls_sets, fxls_shared, fxls_outline, fxls_cut,
+           fxls_pieces, fxls_mids, fxls_relaxed, FXCF_SPLIT_BIAS, fxls_clipfix, fxls_lost);
 }
 
 /* fxtris.c fxRenderFinish */
