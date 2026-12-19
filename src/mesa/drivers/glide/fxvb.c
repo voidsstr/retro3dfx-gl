@@ -711,6 +711,12 @@ void fxCheckTexSizes( GLcontext *ctx )
     * interpolation the binner wraps is the one this draw uses */
    if (fxMesa->d3state == FXD3S_CUBE && (fxMesa->render_index & FX_CUBE_BIT))
       fxcfRenderStart(ctx);
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT: whether this vertex-mode DOT3
+    * draw is cut and, if it is, its light vectors, the clip interpolation
+    * wrapped and the light split's tables (fxlsplit.c) - after
+    * fxd3PaletteForDraw above set its terms */
+   if (fxMesa->lsCandidate)
+      fxlsTryRender(ctx);
 }
 
 

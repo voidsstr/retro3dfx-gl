@@ -590,6 +590,11 @@ struct tfxMesaContext
    GLint cfUnit;
    GLboolean cfRasterOK;
    GLboolean cfFaceSetup;
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT: fxDDChooseRenderState found a
+    * vertex-mode DOT3 state the fast path draws (index 0), so the render
+    * start (fxvb.c fxCheckTexSizes) asks fxlsplit.c whether this draw is cut;
+    * only a draw that is gets the light split's tables (FX_LSPLIT_BIT) */
+   GLboolean lsCandidate;
    GLboolean d3palInHw;
    GLuint d3palKey;
    const void *d3palSrc;
@@ -970,6 +975,9 @@ extern int TDFX_DEBUG;
 #define FXD3_WHY_D3_UNSERVED 7
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
 #define FX_CUBE_BIT 0x20
+/* [retro3dfx 0.1.100] render_index bit of a vertex-mode DOT3 draw whose
+ * triangles go to fxlsplit.c (RETROGL_LIGHTSPLIT) */
+#define FX_LSPLIT_BIT 0x40
 #define FXD3_KEY_VALID 0x1000000u
 extern int fxem_mode_cur, fxem_known, fxem_exe_d3, fxem_scope;
 extern int fxd3_mode_cur, fxd3_known, fxcm_mode_cur, fxcm_known;
@@ -1022,6 +1030,21 @@ extern void fxcfInstallRender(GLcontext *ctx);
 extern void fxcfRenderStart(GLcontext *ctx);
 extern void fxcfLeaveTriangles(GLcontext *ctx);   /* [0.1.94 review] fxtris.c fxRasterPrimitive */
 extern void fxcfRenderFinish(GLcontext *ctx);
+/* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT (fxlsplit.h decisions, fxlsplit.c
+ * driver; the counters for the totals line, fxapi.c). fxd3_vterms_norm:
+ * fxsetup.c fxd3PaletteForDraw put a normalisation-cube term per vertex in
+ * this draw's colour array. */
+extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
+extern unsigned long fxls_draws, fxls_whole, fxls_noterms, fxls_tris, fxls_cut, fxls_pieces;
+extern unsigned long fxls_mids, fxls_clipfix, fxls_relaxed, fxls_lost;
+extern void fxlsInstallRender(GLcontext *ctx,
+                              void (*points)(GLcontext *ctx, GLuint first, GLuint last),
+                              void (*line)(GLcontext *ctx, GLuint v1, GLuint v2));
+extern GLboolean fxlsRenderStart(GLcontext *ctx);
+extern void fxlsTryRender(GLcontext *ctx);        /* fxtris.c, from fxvb.c fxCheckTexSizes */
+extern void fxlsLeaveTriangles(GLcontext *ctx);
+extern void fxlsRenderFinish(GLcontext *ctx);
+extern void fxlsFreeAll(void);
 extern void fxcfTexImage(GLcontext *ctx, struct gl_texture_object *cube, GLenum target,
                          GLint level, GLint internalFormat, GLint width, GLint height,
                          GLint border, GLenum format, GLenum type, const GLvoid *pixels,

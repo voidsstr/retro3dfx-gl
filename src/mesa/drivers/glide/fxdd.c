@@ -1911,6 +1911,7 @@ fxDDDestroyFxMesaContext(fxMesaContext fxMesa)
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face textures go
     * while the shared texture list is whole (fxcube.c fxcfFreeAll) */
    fxcfFreeAll(fxMesa->glCtx);
+   fxlsFreeAll();   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT's light vectors and midpoints */
    _swsetup_DestroyContext(fxMesa->glCtx);
    _tnl_DestroyContext(fxMesa->glCtx);
    _ac_DestroyContext(fxMesa->glCtx);

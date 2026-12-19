@@ -1354,6 +1354,7 @@ void fxDDChooseRenderState(GLcontext *ctx)
     * render finish. One it cannot take (flat shading, two-sided lighting, an
     * offset the chip's depth bias did not take, unfilled, stippled or smooth
     * polygons) is dropped before T&L (fxRunPipeline, counted). */
+   fxMesa->lsCandidate = GL_FALSE;   /* [0.1.100] RETROGL_LIGHTSPLIT: decided below */
    if (fxMesa->d3state == FXD3S_CUBE) {
       fxMesa->cfRasterOK = !(flags & (TRI_FALLBACK | ANY_RASTER_FLAGS));
       if (fxMesa->cfRasterOK) {
@@ -1362,6 +1363,18 @@ void fxDDChooseRenderState(GLcontext *ctx)
          return;
       }
    }
+
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT (fxlsplit.c): a vertex-mode DOT3
+    * state - DOOM 3's bump pass - in a raster state the fast path draws (index
+    * 0, set below) is a candidate. Its render start decides, per draw, whether
+    * it is cut where the chip would interpolate its per-vertex light term
+    * badly; a draw that is goes through tnl's generic tables to the light
+    * split (fxlsTryRender) and comes back to these at its render finish, any
+    * other is drawn by these tables as 0.1.99 drew it. */
+   fxMesa->lsCandidate = (fxMesa->d3state == FXD3S_DOT3 || fxMesa->d3state == FXD3S_DOT3V)
+                      && fxd3_mode_cur == FXD3_VERTEX && fxls_mode_cur == FXDM_ON
+                      && !(flags & (ANY_FALLBACK_FLAGS | ANY_RASTER_FLAGS
+                                    | DD_POINT_SIZE | DD_POINT_ATTEN));
 
    if (flags & (ANY_FALLBACK_FLAGS|ANY_RASTER_FLAGS)) {
       if (flags & ANY_RASTER_FLAGS) {
@@ -1562,6 +1575,35 @@ static void fxRunPipeline( GLcontext *ctx )
 /* Always called between RenderStart and RenderFinish --> We already
  * hold the lock.
  */
+/* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT: the render tables of index 0, as
+ * fxDDChooseRenderState sets them (its DD_POINT_SIZE hack never applies: a
+ * candidate has no point size or attenuation) */
+static void fx_tabs_index0( GLcontext *ctx )
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+
+   tnl->Driver.Render.Points = rast_tab[0].points;
+   tnl->Driver.Render.Line = rast_tab[0].line;
+   tnl->Driver.Render.ClippedLine = rast_tab[0].line;
+   tnl->Driver.Render.Triangle = rast_tab[0].triangle;
+   tnl->Driver.Render.Quad = rast_tab[0].quad;
+   tnl->Driver.Render.PrimTabVerts = fx_render_tab_verts;
+   tnl->Driver.Render.PrimTabElts = fx_render_tab_elts;
+   tnl->Driver.Render.ClippedPolygon = fxFastRenderClippedPoly;
+}
+
+/* fxvb.c fxCheckTexSizes, a candidate's render start (before run_render reads
+ * the tables): the light split's tables for this draw if it is cut */
+void fxlsTryRender( GLcontext *ctx )
+{
+   fxMesaContext fxMesa = FX_CONTEXT( ctx );
+
+   if (fxlsRenderStart( ctx )) {
+      fxlsInstallRender( ctx, rast_tab[0].points, rast_tab[0].line );
+      fxMesa->render_index |= FX_LSPLIT_BIT;
+   }
+}
+
 static void fxRasterPrimitive( GLcontext *ctx, GLenum prim )
 {
    fxMesaContext fxMesa = FX_CONTEXT( ctx );
@@ -1573,6 +1615,11 @@ static void fxRasterPrimitive( GLcontext *ctx, GLenum prim )
    if ((fxMesa->render_index & FX_CUBE_BIT)
        && fxMesa->raster_primitive == GL_TRIANGLES && prim != GL_TRIANGLES)
       fxcfLeaveTriangles( ctx );
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT: the same for the light split's
+    * batches (fxlsplit.c fxlsLeaveTriangles) */
+   if ((fxMesa->render_index & FX_LSPLIT_BIT)
+       && fxMesa->raster_primitive == GL_TRIANGLES && prim != GL_TRIANGLES)
+      fxlsLeaveTriangles( ctx );
 
    fxMesa->raster_primitive = prim;
 
@@ -1613,6 +1660,14 @@ static void fxRenderFinish( GLcontext *ctx )
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the binned faces (fxcube.c) */
    if (fxMesa->render_index & FX_CUBE_BIT)
       fxcfRenderFinish( ctx );
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT: the batches, the chip's own
+    * depth state back, the clip interpolation unwrapped (fxlsplit.c) - then
+    * the tables fxDDChooseRenderState chose (index 0) for the next draw */
+   if (fxMesa->render_index & FX_LSPLIT_BIT) {
+      fxlsRenderFinish( ctx );
+      fx_tabs_index0( ctx );
+      fxMesa->render_index &= ~FX_LSPLIT_BIT;
+   }
    if (fxMesa->render_index & FX_FALLBACK_BIT)
       _swrast_flush( ctx );
 }

@@ -430,6 +430,7 @@ fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t va
  * ===================================================================== */
 int fxem_mode_cur = -1, fxem_known = 1, fxem_exe_d3 = 0, fxem_scope = 0;
 int fxd3_mode_cur = -1, fxd3_known = 1, fxcm_mode_cur = -1, fxcm_known = 1;
+int fxd3_vterms_norm = 0;   /* [retro3dfx 0.1.100] this draw's colour array holds a normalisation-cube term per vertex (fxlsplit.c) */
 int fxcm_cfg = FXCM_DOOM3;   /* [retro3dfx 0.1.99] RETROGL_CUBEMAP as written (FXCM_*), before the scope */
 int fxs2_mode_cur = -1, fxs2_known = 1, fxzb_mode_cur = -1, fxzb_known = 1;
 float fxaalb_cur = 0.0f;     /* RETROGL_AA_LOD_BIAS (fxdoom3.h fxaalb_bias) */
@@ -479,6 +480,9 @@ fxDoom3ReadSwitches(void)
    fxem_scope = fxem_in_scope(fxem_mode_cur, fxem_exe_d3);
    fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
    fxd3p_mode_cur = fxd3p_mode(getenv("RETROGL_DOT3PAL"), &fxd3p_known);
+   /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where
+    * the chip's interpolation of it is off (default on) */
+   fxls_mode_cur = fxdm_onoff(getenv("RETROGL_LIGHTSPLIT"), &fxls_known);
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
    fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
@@ -783,6 +787,7 @@ fxd3PaletteForDraw(GLcontext *ctx)
    GLuint key;
    int n, stride;
 
+   fxd3_vterms_norm = 0;   /* [0.1.100] set below once the terms are in place */
    if (!bump || !cube)
       return;
    if (!fxd3_primary_white(VB->ColorPtr[0], VB->Count))
@@ -834,9 +839,13 @@ fxd3PaletteForDraw(GLcontext *ctx)
             if (!stride)   /* one constant vector: its term for every vertex */
                fxd3p_vertex_terms(t, count, 0, 0, 0, fxd3_col_data[0][3], fxd3_col_data);
          }
-         else
+         else {
             fxd3p_vertex_terms(t, count, stride, (int) tc->size, kind == FXCM_KIND_NORM,
                                fxd3_vertex_alpha(rgb[0], rgb[1], rgb[2]), fxd3_col_data);
+            /* [0.1.100] fxlsplit.c cuts only what it can recompute: a term
+             * per vertex from the normalisation cube */
+            fxd3_vterms_norm = kind == FXCM_KIND_NORM && stride && tc->size >= 3;
+         }
          fxd3_col.data = fxd3_col_data;
          fxd3_col.start = (GLfloat *) fxd3_col_data;
          fxd3_col.count = count;

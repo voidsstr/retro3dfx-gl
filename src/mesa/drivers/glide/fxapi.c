@@ -969,6 +969,16 @@ fxMesaCreateContext(GLuint win,
          : "each palette from cached decoded normals in integer arithmetic (bit-exact to"
            " 0.1.93's), a flat palette keyed without its light texel, and not sent when"
            " the table holds it at the card's 6-bit precision");
+ /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
+  * chip's interpolation of it is off */
+ rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,
+         fxls_known ? "" : " [unknown value: 1 applies]",
+         fxls_mode_cur == FXDM_ON
+         ? "a vertex-mode DOT3 triangle whose per-vertex light term the chip would"
+           " interpolate badly is drawn whole and then cut at its edge midpoints, each new"
+           " vertex given the term of its own light vector"
+         : "0.1.99: the per-vertex light term interpolated by the chip across every"
+           " triangle");
  /* [retro3dfx 0.1.94] fxdoom3.h fxzb_exact: is Glide's depth bias one step of
   * this context's Z? Not when FX_GLIDE_BPP=32 promoted a 16-bit open (our h5
   * Glide, as 3dfx's, then multiplies the level by 256) - read back from Glide
@@ -1539,6 +1549,19 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxcf_relaxed, FXCF_SPLIT_BIAS, fxcf_primed, fxcf_early, fxcf_levels, fxcf_stale,
               fxcf_notready, fxcf_noraster, fxcf_soft, fxcf_layout, fxcf_paletted, fxcf_prims,
               fxcf_lost);
+   /* [retro3dfx 0.1.100] RETROGL_LIGHTSPLIT (fxlsplit.c) */
+   if (fxd3_mode_cur == FXD3_VERTEX && fxls_mode_cur == FXDM_ON)
+      rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 - %lu vertex-mode DOT3 draw(s) cut where "
+              "their light term needed it, %lu drawn as 0.1.99 drew them (a blend or alpha test, a "
+              "stencil write, a depth test the pieces could change, a multipass) and %lu without a "
+              "normalisation-cube term per vertex; %lu triangle(s), %lu of them cut (drawn whole, then "
+              "%lu piece(s) over it from %lu midpoint vertices), %lu piece batch(es) drawn LEQUAL "
+              "%d steps nearer with depth writes off (GL_EQUAL, GL_LEQUAL), %lu clip vertex(es) "
+              "given the term of their own light vector, %lu triangle(s) drawn as 0.1.99 did "
+              "(a vertex beyond the arrays)",
+              fxls_draws, fxls_whole, fxls_noterms, fxls_tris, fxls_cut, fxls_pieces, fxls_mids,
+              fxls_relaxed,
+              FXCF_SPLIT_BIAS, fxls_clipfix, fxls_lost);
    if (fxst_eager > 0) {
       rgl_log("statetex totals: eager noted %lu (%lu coalesced), decided %lu, "
               "forgotten %lu (a bind downloaded it first, or deleted)",
