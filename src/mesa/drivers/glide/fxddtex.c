@@ -201,6 +201,8 @@ fxTexInvalidate(GLcontext * ctx, struct gl_texture_object *tObj)
 
    ti->validated = GL_FALSE;
    fxMesa->new_state |= FX_NEW_TEXTURING;
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: also the driver's own invalidations
+                    * (fxtc_unforce_object), which reach no hook first */
 }
 
 static tfxTexInfo *
@@ -240,6 +242,7 @@ fxDDTexBind(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj)
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    tfxTexInfo *ti;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       fprintf(stderr, "fxDDTexBind(%d, %x)\n", tObj->Name, (GLuint)tObj->DriverData);
    }
@@ -270,6 +273,7 @@ fxDDTexEnv(GLcontext * ctx, GLenum target, GLenum pname,
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       if (param)
 	 fprintf(stderr, "fxDDTexEnv(%x, %x)\n", pname, (GLint) (*param));
@@ -302,6 +306,7 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
    GLenum param = (GLenum) (GLint) params[0];
    tfxTexInfo *ti;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       fprintf(stderr, "fxDDTexParam(%d, %x, %s, %s)\n",
                       tObj->Name, (GLuint) tObj->DriverData,
@@ -482,6 +487,7 @@ fxDDTexDel(GLcontext * ctx, struct gl_texture_object *tObj)
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    tfxTexInfo *ti = fxTMGetTexInfo(tObj);
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       fprintf(stderr, "fxDDTexDel(%d, %p)\n", tObj->Name, (void *) ti);
    }
@@ -636,6 +642,7 @@ fxDDTexPalette(GLcontext * ctx, struct gl_texture_object *tObj)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (tObj) {
       /* per-texture palette */
       tfxTexInfo *ti;
@@ -689,6 +696,7 @@ fxDDTexUseGlbPalette(GLcontext * ctx, GLboolean state)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_DRIVER) {
       fprintf(stderr, "fxDDTexUseGlbPalette(%d)\n", state);
    }
@@ -1853,6 +1861,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    GLboolean fxtcWas = GL_FALSE;           /* [retro3dfx 0.1.92] force only */
    GLsizei fxtcOldW = 0, fxtcOldH = 0;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if ((TDFX_DEBUG & VERBOSE_TEXTURE) || getenv("FX_TRACE_TEX")) {
        fprintf(stderr, "fxDDTexImage2D: id=%d int 0x%x  format 0x%x  type 0x%x  %dx%d border=%d\n",
                        texObj->Name, texImage->IntFormat, format, type,
@@ -2110,6 +2119,7 @@ fxDDTexSubImage2D(GLcontext * ctx, GLenum target, GLint level,
    tfxMipMapLevel *mml;
    GLint texelBytes, dstRowStride;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_TEXTURE) {
        fprintf(stderr, "fxDDTexSubImage2D: id=%d\n", texObj->Name);
    }
@@ -2257,6 +2267,7 @@ fxDDCompressedTexImage2D (GLcontext *ctx, GLenum target,
    tfxTexInfo *ti;
    tfxMipMapLevel *mml;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_TEXTURE) {
        fprintf(stderr, "fxDDCompressedTexImage2D: id=%d int 0x%x  %dx%d\n",
                        texObj->Name, internalFormat,
@@ -2411,6 +2422,7 @@ fxDDCompressedTexSubImage2D( GLcontext *ctx, GLenum target,
    GLint i, rows;
    GLubyte *dest;
 
+   FXTR_TOUCH();   /* [0.1.100] fxtexreval.h: a texture hook ran */
    if (TDFX_DEBUG & VERBOSE_TEXTURE) {
        fprintf(stderr, "fxDDCompressedTexSubImage2D: id=%d\n", texObj->Name);
    }

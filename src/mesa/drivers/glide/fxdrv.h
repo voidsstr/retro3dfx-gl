@@ -485,6 +485,17 @@ struct tfxMesaContext
 
    GLuint new_state;
    GLuint new_gl_state;
+   /* [retro3dfx 0.1.100] RETROGL_TEXREVAL (fxtexreval.h): trDirty = a texture
+    * bit in new_gl_state came from an update that changed what the three
+    * validations read (or could not tell); trHolds = FXTR_BIT()s of the ones
+    * whose inputs changed without their own trigger bit; trSnap = the texture
+    * attributes (fxdd.c fxtr_segments) at the last such update, trValid once
+    * taken; trStamp = fxtr_stamp then */
+   GLboolean trDirty;
+   GLboolean trValid;
+   GLuint trHolds;
+   unsigned long trStamp;
+   unsigned char *trSnap;
 
    /* Texture Memory Manager Data 
     */
@@ -655,6 +666,15 @@ extern void fxSetupShadowReset(void); /* [retro3dfx] drop Glide state shadow */
  * on unless set to "0" / "off" / "false" / "no"; fxst_known = 0 when the
  * value was none of its words (named in the log). */
 #include "fxstatetex.h"
+#include "fxtexreval.h"   /* [retro3dfx 0.1.100] RETROGL_TEXREVAL */
+/* [0.1.100] fxtexreval.h: the switch (-1 = not read yet, read with
+ * RETROGL_EXT_SHADOW's), whether its value was a known word; fxtr_stamp moves
+ * at every texture hook (FXTR_TOUCH); the totals: texture-bit updates, of them
+ * clean, and per validation run / not run where 0.1.99 ran it (fxtris.c) */
+extern int fxtr_mode, fxtr_known;
+extern unsigned long fxtr_stamp, fxtr_updates, fxtr_clean, fxtr_dropped;
+extern unsigned long fxtr_ran[FXTR_NFUNC], fxtr_saved[FXTR_NFUNC];
+#define FXTR_TOUCH() (fxtr_stamp++)
 extern fxst_shadow fxst;
 extern int fxst_on;
 extern int fxst_known;

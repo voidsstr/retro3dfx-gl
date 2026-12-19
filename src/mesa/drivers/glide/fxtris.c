@@ -1446,10 +1446,25 @@ void fxDDChooseRenderState(GLcontext *ctx)
 /*                Runtime render state and callbacks                  */
 /**********************************************************************/
 
+/* [retro3dfx 0.1.100] RETROGL_TEXREVAL (fxtexreval.h): each validation's
+ * runs, and the runs 0.1.99 made that a clean texture bit did not trigger
+ * (always 0 with the switch off, which skips nothing; fxdd.c's fxtr_clean
+ * counts the clean updates in both modes) */
+unsigned long fxtr_ran[FXTR_NFUNC], fxtr_saved[FXTR_NFUNC];
+
 static void fxRunPipeline( GLcontext *ctx )
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    GLuint new_gl_state = fxMesa->new_gl_state;
+   /* [retro3dfx 0.1.100] fxtexreval.h: every texture bit in new_gl_state came
+    * from an update that changed nothing the three validations read, and no
+    * texture hook or texture setup has come since (fxtr_pipeline_clean) */
+   const int trClean = fxtr_pipeline_clean((new_gl_state & _NEW_TEXTURE) != 0,
+                                           fxMesa->trDirty,
+                                           fxMesa->trStamp != fxtr_stamp,
+                                           (fxMesa->new_state & FX_NEW_TEXTURING) != 0);
+   const int trSkip = trClean && fxtr_mode > 0;
+   int trIIH = 0, trRS = 0, trVS = 0;
 
    if (TDFX_DEBUG & VERBOSE_PIPELINE) {
       fprintf(stderr, "fxRunPipeline()\n");
@@ -1463,8 +1478,14 @@ static void fxRunPipeline( GLcontext *ctx )
       fxMesa->new_state |= FX_NEW_FOG;
 #endif
 
-   if (new_gl_state & _FX_NEW_IS_IN_HARDWARE)
+   if (fxtr_runs(new_gl_state, _FX_NEW_IS_IN_HARDWARE, _NEW_TEXTURE, trSkip,
+                 fxMesa->trHolds, FXTR_IIH, 0)) {
       fxCheckIsInHardware(ctx);
+      trIIH = 1;
+      fxtr_ran[FXTR_IIH]++;
+   }
+   else if (new_gl_state & _FX_NEW_IS_IN_HARDWARE)
+      fxtr_saved[FXTR_IIH]++;
 
    /* [retro3dfx 0.1.93] fxdoom3.h: a draw the card cannot do with a cube map
     * or DOT3 - or one RETROGL_DOT3=skip drops - ends here, before T&L, so it
@@ -1493,6 +1514,9 @@ static void fxRunPipeline( GLcontext *ctx )
          fxcf_paletted++;
       else
          fxcm_skipped++;
+      /* [0.1.100] fxtexreval.h: the bits stay for the next draw that is
+       * drawn; a check that ran here is followed there */
+      fxMesa->trHolds = fxtr_holds_after(fxMesa->trHolds, trIIH, 0, 0, fxMesa->fallback);
       return;
    }
 
@@ -1500,12 +1524,27 @@ static void fxRunPipeline( GLcontext *ctx )
       fxSetupFXUnits(ctx);
 
    if (!fxMesa->fallback) {
-      if (new_gl_state & _FX_NEW_RENDERSTATE)
+      /* [retro3dfx 0.1.100] fxtexreval.h: a clean texture bit triggers neither
+       * - unless the hardware check ran above, which 0.1.99's two followed */
+      if (fxtr_runs(new_gl_state, _FX_NEW_RENDERSTATE, _NEW_TEXTURE, trSkip,
+                    fxMesa->trHolds, FXTR_RS, trIIH)) {
          fxDDChooseRenderState(ctx);
+         trRS = 1;
+         fxtr_ran[FXTR_RS]++;
+      }
+      else if (new_gl_state & _FX_NEW_RENDERSTATE)
+         fxtr_saved[FXTR_RS]++;
 
-      if (new_gl_state & _FX_NEW_SETUP_FUNCTION)
+      if (fxtr_runs(new_gl_state, _FX_NEW_SETUP_FUNCTION, _NEW_TEXTURE, trSkip,
+                    fxMesa->trHolds, FXTR_VS, trIIH)) {
          fxChooseVertexState(ctx);
+         trVS = 1;
+         fxtr_ran[FXTR_VS]++;
+      }
+      else if (new_gl_state & _FX_NEW_SETUP_FUNCTION)
+         fxtr_saved[FXTR_VS]++;
    }
+   fxMesa->trHolds = fxtr_holds_after(fxMesa->trHolds, trIIH, trRS, trVS, fxMesa->fallback);
 
    if (new_gl_state & _NEW_TEXTURE) {
       struct gl_texture_unit *t0 = &ctx->Texture.Unit[fxMesa->tmu_source[0]];
@@ -1527,6 +1566,7 @@ static void fxRunPipeline( GLcontext *ctx )
    }
 
    fxMesa->new_gl_state = 0;
+   fxMesa->trDirty = 0;   /* [0.1.100] fxtexreval.h: every texture bit consumed */
 
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw the binner cannot
     * take (fxDDChooseRenderState) ends here as well */

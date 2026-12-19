@@ -920,6 +920,15 @@ fxMesaCreateContext(GLuint win,
          fxst_known ? "" : " [the variable holds none of 0/off/false/no/1/on/true/yes:"
                            " the default (on) applies]",
          fxst_eager > 0);
+ /* [retro3dfx 0.1.100] fxtexreval.h (read with RETROGL_EXT_SHADOW) */
+ rgl_log("texreval: RETROGL_TEXREVAL=%d%s%s (fxtexreval.h)",
+         fxtr_mode > 0,
+         fxtr_mode > 0 ? " (on by default: a texture bit that changed nothing the"
+                         " hardware check, render state or vertex state read triggers"
+                         " none of them; 0/off/false/no = 0.1.99)"
+                       : " [off: every texture bit revalidates, as 0.1.99]",
+         fxtr_known ? "" : " [the variable holds none of 0/off/false/no/1/on/true/yes:"
+                           " the default (on) applies]");
  rgl_log("texcompress: RETROGL_TEXCOMPRESS=%s%s (fxtexcomp.h)",
          fxMesa->type < GR_SSTTYPE_Voodoo4
             ? "n/a - this board advertises no texture compression (only a Voodoo4/5 does)"
@@ -1386,6 +1395,18 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
     * compressed request - each one is counted once: stored as FXT1, kept
     * uncompressed by "off", or one FXT1 has no form for (stored as asked in
     * either mode) */
+   /* [retro3dfx 0.1.100] fxtexreval.h: the texture bits, how many changed
+    * nothing the validations read, and each validation's runs against those
+    * a clean bit did not trigger (0 with the switch off) */
+   rgl_log("texreval totals: RETROGL_TEXREVAL=%d - %lu texture-state update(s), "
+           "%lu clean (only planes, the active unit or nothing the validations "
+           "read), %lu cop(ies) dropped by a program or texture-matrix update; "
+           "ran/not run: hardware check %lu/%lu, render state %lu/%lu, "
+           "vertex state %lu/%lu",
+           fxtr_mode > 0, fxtr_updates, fxtr_clean, fxtr_dropped,
+           fxtr_ran[FXTR_IIH], fxtr_saved[FXTR_IIH],
+           fxtr_ran[FXTR_RS], fxtr_saved[FXTR_RS],
+           fxtr_ran[FXTR_VS], fxtr_saved[FXTR_VS]);
    if (fxst_on > 0)
       rgl_log("statetex totals: issued/skipped cc %lu/%lu ac %lu/%lu tpair %lu/%lu "
               "ccv %lu/%lu hint %lu/%lu",

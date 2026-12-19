@@ -1732,6 +1732,57 @@ static const struct tnl_pipeline_stage *fx_pipeline[] = {
 
 
 
+/* [retro3dfx 0.1.100] RETROGL_TEXREVAL (fxtexreval.h). The texture state the
+ * three validations read: struct gl_texture_attrib without the active unit
+ * (CurrentUnit: read only by the image hooks, at the call), each unit's
+ * planes (tnl's texgen stage reads them, at run time), its glPushAttrib
+ * copies (Saved1D...SavedRect, read only by glPopAttrib, which calls the
+ * hooks) and the proxies (fixed at creation). Units past MaxTextureUnits are
+ * never written. */
+static fxtr_seg fxtr_segs[2 + 3 * MAX_TEXTURE_UNITS];
+static int fxtr_nsegs;
+unsigned long fxtr_stamp, fxtr_updates, fxtr_clean, fxtr_dropped;
+
+/* state each validation reads that does not trigger it, so 0.1.99 picked a
+ * change of it up only at the next texture bit: the hardware check reads
+ * Fog.ColorSumEnabled and the programs (NEED_SECONDARY_COLOR) and RenderMode;
+ * the render state, DD_SEPARATE_SPECULAR's fog and program part; the vertex
+ * state, DD_POINT_ATTEN, DD_TRI_UNFILLED and DD_SEPARATE_SPECULAR's program
+ * part (fxvb.c fxChooseVertexState) */
+#define FXTR_HOLD_IIH (_NEW_FOG | _NEW_PROGRAM | _NEW_RENDERMODE)
+#define FXTR_HOLD_RS  (_NEW_FOG | _NEW_PROGRAM)
+#define FXTR_HOLD_VS  (_NEW_POINT | _NEW_POLYGON | _NEW_PROGRAM)
+
+static void
+fxtr_build_segments(GLcontext *ctx)
+{
+   const struct gl_texture_attrib *t = &ctx->Texture;
+   const char *base = (const char *) t;
+   GLuint u, n = 0, units = ctx->Const.MaxTextureUnits;
+
+   if (units > MAX_TEXTURE_UNITS)
+      units = MAX_TEXTURE_UNITS;
+   fxtr_segs[n].off = (const char *) &t->_EnabledUnits - base;
+   fxtr_segs[n].len = (const char *) &t->Unit[0] - (const char *) &t->_EnabledUnits;
+   n++;
+   for (u = 0; u < units; u++) {
+      const struct gl_texture_unit *x = &t->Unit[u];
+      fxtr_segs[n].off = (const char *) &x->Enabled - base;
+      fxtr_segs[n].len = (const char *) &x->ObjectPlaneS[0] - (const char *) &x->Enabled;
+      n++;
+      fxtr_segs[n].off = (const char *) &x->LodBias - base;
+      fxtr_segs[n].len = (const char *) &x->Saved1D - (const char *) &x->LodBias;
+      n++;
+      fxtr_segs[n].off = (const char *) &x->ColorTable - base;
+      fxtr_segs[n].len = (const char *) (x + 1) - (const char *) &x->ColorTable;
+      n++;
+   }
+   fxtr_segs[n].off = (const char *) &t->SharedPalette - base;
+   fxtr_segs[n].len = (const char *) (t + 1) - (const char *) &t->SharedPalette;
+   n++;
+   fxtr_nsegs = (int) n;
+}
+
 
 int
 fxDDInitFxMesaContext(fxMesaContext fxMesa)
@@ -1853,7 +1904,17 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    ctx->Const.MaxTextureCoordUnits =
    ctx->Const.MaxTextureImageUnits = fxMesa->haveTwoTMUs ? 2 : 1;
    ctx->Const.MaxTextureUnits = MAX2(ctx->Const.MaxTextureImageUnits, ctx->Const.MaxTextureCoordUnits);
-   
+
+   /* [retro3dfx 0.1.100] RETROGL_TEXREVAL (fxtexreval.h): no copy yet, so the
+    * first texture bit is not clean. Without the copy's memory every texture
+    * bit stays dirty - 0.1.99's behaviour. */
+   fxtr_build_segments(ctx);
+   fxMesa->trSnap = (unsigned char *) MALLOC(fxtr_snap_size(fxtr_segs, fxtr_nsegs));
+   fxMesa->trValid = GL_FALSE;
+   fxMesa->trDirty = GL_TRUE;
+   fxMesa->trHolds = 0;
+   fxMesa->trStamp = fxtr_stamp;
+
    fxMesa->new_state = _NEW_ALL;
    if (!fxMesa->haveHwStencil) {
       /* don't touch stencil if there is none */
@@ -1920,6 +1981,9 @@ fxDDDestroyFxMesaContext(fxMesaContext fxMesa)
       FREE(fxMesa->state);
    if (fxMesa->fogTable)
       FREE(fxMesa->fogTable);
+   if (fxMesa->trSnap)     /* [0.1.100] fxtexreval.h */
+      FREE(fxMesa->trSnap);
+   fxMesa->trSnap = NULL;
    fxFreeVB(fxMesa->glCtx);
 }
 
@@ -2480,6 +2544,45 @@ fxDDUpdateDDPointers(GLcontext * ctx, GLuint new_state)
    _ac_InvalidateState(ctx, new_state);
    _tnl_InvalidateState(ctx, new_state);
    _swsetup_InvalidateState(ctx, new_state);
+
+   /* [retro3dfx 0.1.100] RETROGL_TEXREVAL (fxtexreval.h): does this texture
+    * bit change anything the three validations read? The swrast, tnl and
+    * swsetup invalidations above get every bit as before - tnl's texgen stage
+    * reads the planes itself. */
+   if (new_state & _NEW_TEXTURE) {
+      const int valid = fxMesa->trValid && fxMesa->trSnap != NULL;
+      const int pending = (fxMesa->new_state & FX_NEW_TEXTURING) != 0;
+      const int moved = fxMesa->trStamp != fxtr_stamp;
+      const int same = valid && !pending && !moved
+         && fxtr_same(fxMesa->trSnap, (const unsigned char *) &ctx->Texture,
+                      fxtr_segs, fxtr_nsegs);
+      fxtr_updates++;
+      if (fxtr_update_clean(valid, pending, moved, same))
+         fxtr_clean++;
+      else {
+         fxMesa->trDirty = GL_TRUE;
+         if (fxMesa->trSnap) {
+            fxtr_take(fxMesa->trSnap, (const unsigned char *) &ctx->Texture,
+                      fxtr_segs, fxtr_nsegs);
+            fxMesa->trValid = GL_TRUE;
+         }
+         fxMesa->trStamp = fxtr_stamp;
+      }
+   }
+   else if (new_state & (_NEW_PROGRAM | _NEW_TEXTURE_MATRIX)) {
+      /* Mesa rewrote the derived texture fields under these too
+       * (fxtr_derived_drops_copy) */
+      const int valid = fxMesa->trValid && fxMesa->trSnap != NULL;
+      if (fxtr_derived_drops_copy(valid, valid
+             && fxtr_same(fxMesa->trSnap, (const unsigned char *) &ctx->Texture,
+                          fxtr_segs, fxtr_nsegs))) {
+         fxMesa->trValid = GL_FALSE;
+         fxMesa->trDirty = GL_TRUE;
+         fxtr_dropped++;
+      }
+   }
+   fxMesa->trHolds = fxtr_holds_raise(fxMesa->trHolds, new_state,
+                                      FXTR_HOLD_IIH, FXTR_HOLD_RS, FXTR_HOLD_VS);
 
    fxMesa->new_gl_state |= new_state;
 }

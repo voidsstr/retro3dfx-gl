@@ -125,6 +125,8 @@ static __inline unsigned long long fxp_rdtsc(void)
 fxst_shadow fxst;
 int fxst_on = -1;
 int fxst_known = 1;          /* 0: RETROGL_EXT_SHADOW held none of its words */
+int fxtr_mode = -1;          /* [0.1.100] RETROGL_TEXREVAL (fxtexreval.h) */
+int fxtr_known = 1;
 int fxst_eager = -1;
 unsigned long fxst_eager_reason[FXST_EAGER_NREASON]; /* [0] = loaded, [-r] = skipped for r */
 unsigned long fxst_eager_bytes;
@@ -172,6 +174,7 @@ void fxSetupShadowReset(void)
    memset(&fxShadow, 0xff, sizeof(fxShadow));
    if (fxst_on < 0) {
       fxst_on = fxst_shadow_switch(getenv("RETROGL_EXT_SHADOW"), &fxst_known);
+      fxtr_mode = fxst_shadow_switch(getenv("RETROGL_TEXREVAL"), &fxtr_known);
       fxst_eager = fxst_env_is_1("RETROGL_EAGER_TEX");
       fxtc_mode_cur = fxtc_mode(getenv("RETROGL_TEXCOMPRESS"), &fxtc_known);
       fxDoom3ReadSwitches();   /* [retro3dfx 0.1.93] fxdoom3.h */

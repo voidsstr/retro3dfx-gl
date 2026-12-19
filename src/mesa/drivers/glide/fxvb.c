@@ -687,6 +687,11 @@ void fxCheckTexSizes( GLcontext *ctx )
    if (!setup_tab[fxMesa->SetupIndex].check_tex_sizes(ctx)) {
       GLuint ind = fxMesa->SetupIndex |= (SETUP_PTEX|SETUP_RGBA);
 
+      /* [retro3dfx 0.1.100] fxtexreval.h: only fxChooseVertexState takes the
+       * projective format back off, and 0.1.99 ran it at every texture bit -
+       * it runs at the next one here too */
+      fxMesa->trHolds |= FXTR_BIT(FXTR_VS);
+
       /* Tdfx handles projective textures nicely; just have to change
        * up to the new vertex format.
        */
