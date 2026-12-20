@@ -67,8 +67,9 @@ static unsigned long fxls_why[FXLS_WHY_N]; /* candidates drawn as 0.1.99 drew th
 static unsigned long fxls_noterms;   /* candidates without a normalisation-cube term per vertex (a constant light vector, another cube) */
 static unsigned long fxls_tris;      /* triangles of the cut draws */
 static unsigned long fxls_cut;       /* ... cut (replaced by their pieces) */
-static unsigned long fxls_shared;    /* long edges with the triangle across them in the same set: may be cut */
-static unsigned long fxls_outline;   /* long edges without: left whole (fxls_start_level) */
+static unsigned long fxls_quick;     /* ... with no candidate edge: straight to the own batch */
+static unsigned long fxls_shared;    /* candidate edges with the triangle across them in the same set: may be cut */
+static unsigned long fxls_outline;   /* candidate edges without: left whole (fxls_start_level) */
 static unsigned long fxls_sets;      /* edge sets decided */
 static unsigned long fxls_pieces;    /* pieces drawn */
 static unsigned long fxls_mids;      /* midpoint vertices made */
@@ -101,8 +102,10 @@ static GLuint fxls_own_n;
 static void *fxls_pc[FXLS_PIECE_MAX];
 static GLuint fxls_pc_n;
 static GLuint fxls_pend[FXLS_SET_TRIS][3];   /* the triangles gathered, as gather indices */
+static unsigned char fxls_pend_c[FXLS_SET_TRIS];  /* ... their candidate edges (fxls_cands) */
+static unsigned char fxls_pend_f[FXLS_SET_TRIS];  /* ... and facing */
 static GLuint fxls_pend_n;
-static fxls_set fxls_edges;                  /* their long edges */
+static fxls_set fxls_edges;                  /* their candidate edges */
 /* Clip vertices copied out of the VB as their polygon arrives: Mesa's clipper
  * makes each clipped primitive's new vertices from VB->Count again
  * (t_vb_cliptmp.h, LastClipped = Count), so a triangle gathered with the slot
@@ -224,17 +227,23 @@ fxls_lvec(GLuint g)
    return g >= FXLS_CV_BASE ? fxls_cvl[g - FXLS_CV_BASE] : fxls_l[g];
 }
 
+/* the light vector and term of the node of gather index g, its v set */
+static __inline void
+fxls_node_l(GLuint g, fxls_node *n)
+{
+   const float *l = fxls_lvec(g);
+   n->l[0] = l[0];
+   n->l[1] = l[1];
+   n->l[2] = l[2];
+   n->term = (float) ((const GrVertex *) n->v)->pargb[3] * (1.0f / 255.0f);
+}
+
 /* a node for gather index g */
 static __inline void
 fxls_node_of(fxMesaContext fxMesa, GLuint g, fxls_node *n)
 {
-   const GrVertex *v = fxls_vert(fxMesa, g);
-   const float *l = fxls_lvec(g);
-   n->v = (const fxls_vtx *) v;
-   n->l[0] = l[0];
-   n->l[1] = l[1];
-   n->l[2] = l[2];
-   n->term = (float) v->pargb[3] * (1.0f / 255.0f);
+   n->v = (const fxls_vtx *) fxls_vert(fxMesa, g);
+   fxls_node_l(g, n);
 }
 
 /* decides every gathered triangle against the set they made, and starts the
@@ -248,21 +257,26 @@ fxls_decide(GLcontext *ctx)
    if (fxls_pend_n)
       fxls_sets++;
    for (t = 0; t < fxls_pend_n; t++) {
-      const GLuint e0 = fxls_pend[t][0], e1 = fxls_pend[t][1], e2 = fxls_pend[t][2];
+      const GLuint *e = fxls_pend[t];
+      const int cands = fxls_pend_c[t];
       fxls_node n0, n1, n2;
+      const fxls_node *n[3];
       fxls_sink s;
-      int lev[3], facing, made, longs, k;
+      int lev[3], made, k;
+      float tm[3];
 
       if (fxls_own_n + 3 > FXLS_OWN_MAX || fxls_pc_n + FXLS_TRI_PTRS > FXLS_PIECE_MAX
           || fxls_pool_n + FXLS_TRI_MIDS > FXLS_POOL)
          fxls_draw(ctx);
-      fxls_node_of(fxMesa, e0, &n0);
-      fxls_node_of(fxMesa, e1, &n1);
-      fxls_node_of(fxMesa, e2, &n2);
-      facing = fxls_facing(n0.v, n1.v, n2.v);
-      longs = fxls_start_levels(&fxls_edges, e0, e1, e2, &n0, &n1, &n2, facing, lev);
+      fxls_node_of(fxMesa, e[0], &n0);
+      fxls_node_of(fxMesa, e[1], &n1);
+      fxls_node_of(fxMesa, e[2], &n2);
+      n[0] = &n0;
+      n[1] = &n1;
+      n[2] = &n2;
+      fxls_start_levels_tm(&fxls_edges, e, n, fxls_pend_f[t], cands, lev, tm);
       for (k = 0; k < 3; k++)
-         if ((longs >> k) & 1) {
+         if ((cands >> k) & 1) {
             if (lev[k] == 0)
                fxls_shared++;
             else
@@ -272,7 +286,7 @@ fxls_decide(GLcontext *ctx)
       s.pool_n = fxls_pool_n;
       s.out = fxls_pc;
       s.out_n = fxls_pc_n;
-      made = fxls_split(&n0, &n1, &n2, lev, 1, &s);
+      made = fxls_split_tm(&n0, &n1, &n2, lev, 1, tm, &s);
       if (made) {
          fxls_cut++;
          fxls_pieces += made;
@@ -281,7 +295,7 @@ fxls_decide(GLcontext *ctx)
          fxls_pc_n = s.out_n;
       }
       else
-         fxls_own3(fxls_vert(fxMesa, e0), fxls_vert(fxMesa, e1), fxls_vert(fxMesa, e2));
+         fxls_own3(fxls_vert(fxMesa, e[0]), fxls_vert(fxMesa, e[1]), fxls_vert(fxMesa, e[2]));
    }
    fxls_pend_n = 0;
 }
@@ -310,24 +324,46 @@ fxls_now(GLcontext *ctx, GrVertex *a, GrVertex *b, GrVertex *c)
    grDrawVertexArray(GR_TRIANGLES, 3, p);
 }
 
-/* gathers the triangle at gather indices (g0, g1, g2), the set having room */
+/* gathers the triangle at gather indices (g0, g1, g2), the set having room.
+ * One with no candidate edge (fxlsplit.h fxls_cands) - most of them, and
+ * every one with no long edge, which is asked first, from positions alone -
+ * goes straight to the own batch: nobody cuts it, and it changes no other
+ * triangle's cut. Nor does one of no area (facing -1). */
 static void
 fxls_gather(GLcontext *ctx, GLuint g0, GLuint g1, GLuint g2)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    fxls_node n0, n1, n2;
+   int cands, facing;
 
+   fxls_tris++;
+   n0.v = (const fxls_vtx *) fxls_vert(fxMesa, g0);
+   n1.v = (const fxls_vtx *) fxls_vert(fxMesa, g1);
+   n2.v = (const fxls_vtx *) fxls_vert(fxMesa, g2);
+   cands = fxls_longs(&n0, &n1, &n2);
+   if (cands) {
+      fxls_node_l(g0, &n0);
+      fxls_node_l(g1, &n1);
+      fxls_node_l(g2, &n2);
+      cands = fxls_cands_of(&n0, &n1, &n2, cands);
+   }
+   facing = cands ? fxls_facing(n0.v, n1.v, n2.v) : -1;
+   if (facing < 0) {
+      if (fxls_own_n + 3 > FXLS_OWN_MAX)
+         fxls_draw(ctx);    /* outside a decide only the own batch holds anything */
+      fxls_own3((GrVertex *) n0.v, (GrVertex *) n1.v, (GrVertex *) n2.v);
+      fxls_quick++;
+      return;
+   }
    if (fxls_pend_n == 0)
       fxls_set_begin(&fxls_edges);
-   fxls_tris++;
    fxls_pend[fxls_pend_n][0] = g0;
    fxls_pend[fxls_pend_n][1] = g1;
    fxls_pend[fxls_pend_n][2] = g2;
+   fxls_pend_c[fxls_pend_n] = (unsigned char) cands;
+   fxls_pend_f[fxls_pend_n] = (unsigned char) facing;
    fxls_pend_n++;
-   fxls_node_of(fxMesa, g0, &n0);
-   fxls_node_of(fxMesa, g1, &n1);
-   fxls_node_of(fxMesa, g2, &n2);
-   fxls_set_file(&fxls_edges, g0, g1, g2, &n0, &n1, &n2, fxls_facing(n0.v, n1.v, n2.v));
+   fxls_set_file_cands(&fxls_edges, g0, g1, g2, &n0, &n1, &n2, facing, cands);
 }
 
 /* a triangle of VB vertices - unclipped, or half of a quad */
@@ -516,19 +552,20 @@ fxlsLeaveTriangles(GLcontext *ctx)
 void
 fxlsLogTotals(void)
 {
-   rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 - %lu vertex-mode DOT3 draw(s) cut where "
+   rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 (revision 3) - %lu vertex-mode DOT3 draw(s) cut where "
            "their light term needed it; drawn as 0.1.99 drew them: %lu walked twice (two-sided "
            "stencil, colour sum), %lu for a stencil write or a depth test the pieces could "
            "change, %lu writing colour, %lu alpha-tested, %lu whose light vectors could not be "
-           "held, %lu without a normalisation-cube term per vertex; %lu triangle(s) in %lu edge "
-           "set(s), long edges %lu shared and %lu outline (left whole), %lu triangle(s) cut "
+           "held, %lu without a normalisation-cube term per vertex; %lu triangle(s), %lu with no "
+           "candidate edge drawn at once, the rest in %lu edge set(s), candidate edges %lu "
+           "shared and %lu outline (left whole), %lu triangle(s) cut "
            "into %lu piece(s) with %lu midpoint vertices, nothing drawn under them; %lu piece "
            "batch(es) drawn LEQUAL %d steps nearer with depth writes off (GL_EQUAL, GL_LEQUAL); "
            "%lu clip vertex(es) given the term of their own light vector; %lu triangle(s) drawn "
            "at once as 0.1.99 did (the gather could not hold them)",
            fxls_draws, fxls_why[FXLS_WHY_WALKS], fxls_why[FXLS_WHY_DEPTH],
            fxls_why[FXLS_WHY_RGB], fxls_why[FXLS_WHY_ATEST], fxls_why[FXLS_WHY_ARRAYS],
-           fxls_noterms, fxls_tris, fxls_sets, fxls_shared, fxls_outline, fxls_cut,
+           fxls_noterms, fxls_tris, fxls_quick, fxls_sets, fxls_shared, fxls_outline, fxls_cut,
            fxls_pieces, fxls_mids, fxls_relaxed, FXCF_SPLIT_BIAS, fxls_clipfix, fxls_lost);
 }
 
