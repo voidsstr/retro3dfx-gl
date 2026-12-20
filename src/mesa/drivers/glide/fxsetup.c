@@ -43,6 +43,7 @@
 
 #include "fxdrv.h"
 #include "fxtrilin.h"   /* [retro3dfx 0.1.101 candidate] RETROGL_TRILINEAR */
+#include "fxstrip.h"    /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
 
 /* [retro3dfx] Glide state shadow cache.
  *
@@ -491,6 +492,9 @@ fxDoom3ReadSwitches(void)
    fxcull_on = fxdm_offon(getenv("RETROGL_CULL"), &fxcull_known) == FXDM_ON;
    /* [retro3dfx 0.1.101 candidate] fxtrilin.h: trilinear on a Voodoo 4/5 */
    fxtri_mode_cur = fxtri_mode(getenv("RETROGL_TRILINEAR"), &fxtri_known);
+   /* [retro3dfx 0.1.102 candidate] fxstrip.h: an indexed GL_TRIANGLES list
+    * sent as Glide strips where it chains. Opt-in */
+   fxstrip_min = fxstrip_mode(getenv("RETROGL_STRIPS"), &fxstrip_known);
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
    fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);

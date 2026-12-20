@@ -44,6 +44,7 @@
 
 #include "fxdrv.h"
 #include "fxcull.h"        /* [retro3dfx 0.1.101 candidate] RETROGL_CULL */
+#include "fxstrip.h"       /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
 
 
 GLboolean fxMultipass_ColorSum (GLcontext *ctx, GLuint pass);
@@ -1224,6 +1225,12 @@ static void (*fx_render_tab_verts[GL_POLYGON+2])(GLcontext *,
 int fxcull_on = 0, fxcull_known = 1;
 int fxtri_mode_cur = 0, fxtri_known = 1;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h, read in fxsetup.c */
 unsigned long fxcull_tris, fxcull_dropped;
+/* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS (fxstrip.h): a list whose
+ * triangles chain is sent as Glide strips. fxstrip_min = the shortest chain
+ * sent as a strip, 0 = off; read once per context (fxsetup.c); the counts go
+ * to C:\retrogl.log at exit. */
+int fxstrip_min = 0, fxstrip_known = 1;
+unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
 
 static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
                                               GLuint count, GLuint flags )
@@ -1245,7 +1252,34 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
    while (j < end) {
       GLuint n = (end - j > FX_ELT_CHUNK) ? FX_ELT_CHUNK : (end - j);
       GLuint i;
-      if (cm == FXCULL_DISABLE) {
+      if (fxstrip_min && cm == FXCULL_DISABLE) {
+         /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS: the chunk as runs of
+          * strips and lists, in its own order (fxstrip.h). This table is only
+          * installed for smooth shading (fxDDChooseRenderState index 0), so a
+          * strip's rotated triangles draw as the list's would; Glide culls a
+          * strip in the chip, with the ping-pong the GL strip rule needs */
+         static unsigned sidx[FX_ELT_CHUNK];
+         static fxstrip_run sruns[FX_ELT_CHUNK / 3];
+         int nidx, nr, r, o = 0;
+         nr = fxstrip_build(elt + j, (int) (n / 3), fxstrip_min, FX_ELT_CHUNK,
+                            sidx, &nidx, sruns);
+         for (r = 0; r < nr; r++) {
+            const int c = sruns[r].strip ? sruns[r].count : 3 * sruns[r].count;
+            int k;
+            for (k = 0; k < c; k++)
+               ptrs[k] = vertptr + sidx[o + k];
+            if (sruns[r].strip) {
+               grDrawVertexArray(GR_TRIANGLE_STRIP, c, ptrs);
+               fxstrip_strips++;
+               fxstrip_stripped += c - 2;
+            } else {
+               grDrawVertexArray(GR_TRIANGLES, c, ptrs);
+               fxstrip_lists++;
+            }
+            o += c;
+         }
+         fxstrip_tris += n / 3;
+      } else if (cm == FXCULL_DISABLE) {
          for (i = 0; i < n; i++)
             ptrs[i] = vertptr + elt[j + i];
          grDrawVertexArray(GR_TRIANGLES, n, ptrs);

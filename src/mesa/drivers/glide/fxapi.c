@@ -105,6 +105,10 @@ cleangraphics(void)
    if (fxcull_on)   /* [retro3dfx 0.1.101 candidate] RETROGL_CULL */
       rgl_log("cull totals: %lu of %lu triangles dropped in the ICD",
               fxcull_dropped, fxcull_tris);
+   if (fxstrip_min)   /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
+      rgl_log("strip totals: %lu of %lu listed triangles sent in %lu strip(s), the rest"
+              " in %lu list call(s)", fxstrip_stripped, fxstrip_tris, fxstrip_strips,
+              fxstrip_lists);
    if (fxMesaCurrentCtx) {
       glbTotNumCtx = 1;
       fxMesaDestroyContext(fxMesaCurrentCtx);   /* -> fxCloseHardware */
@@ -985,6 +989,14 @@ fxMesaCreateContext(GLuint win,
          fxcull_on ? "a back face Glide would drop is dropped in the ICD when its"
                      " sign is beyond doubt"
                    : "every triangle goes to Glide, which culls");
+ /* [retro3dfx 0.1.102 candidate] fxstrip.h */
+ rgl_log("strips: RETROGL_STRIPS=%d%s (fxstrip.h) - %s", fxstrip_min,
+         fxstrip_known ? "" : " [unknown value: 0 applies]",
+         !fxstrip_min ? "an indexed GL_TRIANGLES list goes to Glide as a list"
+         : fxcull_on ? "an indexed GL_TRIANGLES list goes to Glide as a list while"
+                       " RETROGL_CULL is on (the two do not combine)"
+         : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
+           " triangles in a row chain, the rest as lists");
  /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
   * chip's interpolation of it is off */
  rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,

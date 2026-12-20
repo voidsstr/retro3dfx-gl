@@ -1039,6 +1039,9 @@ extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
 extern int fxcull_on, fxcull_known;
 extern unsigned long fxcull_tris, fxcull_dropped;
 extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
+/* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS (fxstrip.h, fxtris.c) */
+extern int fxstrip_min, fxstrip_known;
+extern unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
 #ifndef FXTRI_NEAREST
 #define FXTRI_NEAREST 0
 #define FXTRI_DITHER  1
