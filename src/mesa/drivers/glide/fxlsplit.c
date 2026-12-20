@@ -18,7 +18,9 @@
  * interpolation of the two terms.
  *
  * Drawing. Triangles are gathered first, up to FXLS_SET_TRIS, their long edges
- * filed in an edge set (fxlsplit.h fxls_set), and decided when the set is
+ * filed in an edge set (fxlsplit.h fxls_set; since revision 4 a set probes a
+ * range sized to the draw and grows rather than fill early, fxls_room), and
+ * decided when the set is
  * whole: an edge is cut only when the triangle across it is in the same set
  * and faces the same way (fxls_start_level), so the pieces cover exactly the
  * pixels the draw did, each once. A triangle with no edge to cut joins the
@@ -71,6 +73,7 @@ static unsigned long fxls_quick;     /* ... with no candidate edge: straight to 
 static unsigned long fxls_shared;    /* candidate edges with the triangle across them in the same set: may be cut */
 static unsigned long fxls_outline;   /* candidate edges without: left whole (fxls_start_level) */
 static unsigned long fxls_sets;      /* edge sets decided */
+static unsigned long fxls_grown;     /* sets grown a step on the way, to a range twice as big (fxls_room) */
 static unsigned long fxls_pieces;    /* pieces drawn */
 static unsigned long fxls_mids;      /* midpoint vertices made */
 static unsigned long fxls_clipfix;   /* clip vertices given the term of their own light vector */
@@ -106,6 +109,9 @@ static unsigned char fxls_pend_c[FXLS_SET_TRIS];  /* ... their candidate edges (
 static unsigned char fxls_pend_f[FXLS_SET_TRIS];  /* ... and facing */
 static GLuint fxls_pend_n;
 static fxls_set fxls_edges;                  /* their candidate edges */
+/* the range the next set begins at: sized to the draw's triangles at its
+ * start (fxlsRenderStart), raised when a set of the draw had to grow */
+static unsigned int fxls_draw_bits = FXLS_SET_BITS;
 /* Clip vertices copied out of the VB as their polygon arrives: Mesa's clipper
  * makes each clipped primitive's new vertices from VB->Count again
  * (t_vb_cliptmp.h, LastClipped = Count), so a triangle gathered with the slot
@@ -324,6 +330,30 @@ fxls_now(GLcontext *ctx, GrVertex *a, GrVertex *b, GrVertex *c)
    grDrawVertexArray(GR_TRIANGLES, 3, p);
 }
 
+/* room in the set for k more gathered triangles, growing it to make room
+ * (fxls_set_grow keeps everything filed): GL_FALSE only at the largest
+ * range, where revision 3 drew the set first too - so the sets, and the cuts,
+ * are revision 3's whatever range a set began at. With nothing gathered the
+ * next set's range is raised instead, for a clipped fan bigger than it. */
+static GLboolean
+fxls_room(GLuint k)
+{
+   int grown;
+
+   if (!fxls_pend_n) {
+      const unsigned int b = fxls_set_bits_for(k);
+      if (b > fxls_draw_bits)
+         fxls_draw_bits = b;
+      return k <= (1u << (fxls_draw_bits - 3)) ? GL_TRUE : GL_FALSE;
+   }
+   grown = fxls_set_room(&fxls_edges, fxls_pend_n, k);
+   if (grown > 0) {
+      fxls_grown += (unsigned long) grown;
+      fxls_draw_bits = fxls_edges.bits;
+   }
+   return grown >= 0 ? GL_TRUE : GL_FALSE;
+}
+
 /* gathers the triangle at gather indices (g0, g1, g2), the set having room.
  * One with no candidate edge (fxlsplit.h fxls_cands) - most of them, and
  * every one with no long edge, which is asked first, from positions alone -
@@ -356,7 +386,7 @@ fxls_gather(GLcontext *ctx, GLuint g0, GLuint g1, GLuint g2)
       return;
    }
    if (fxls_pend_n == 0)
-      fxls_set_begin(&fxls_edges);
+      fxls_set_begin(&fxls_edges, fxls_draw_bits);
    fxls_pend[fxls_pend_n][0] = g0;
    fxls_pend[fxls_pend_n][1] = g1;
    fxls_pend[fxls_pend_n][2] = g2;
@@ -376,7 +406,7 @@ fxls_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
       fxls_now(ctx, fxMesa->verts + e0, fxMesa->verts + e1, fxMesa->verts + e2);
       return;
    }
-   if (fxls_pend_n == FXLS_SET_TRIS)
+   if (!fxls_room(1))
       fxls_flush(ctx);
    fxls_gather(ctx, e0, e1, e2);
 }
@@ -422,8 +452,10 @@ fxls_clipped_poly(GLcontext *ctx, const GLuint *elts, GLuint n)
                      fxMesa->verts + elts[i]);
          return;
       }
-   if (fxls_pend_n + (n - 2) > FXLS_SET_TRIS || fxls_cv_n + fresh > FXLS_CV_MAX)
+   if (!fxls_room(n - 2) || fxls_cv_n + fresh > FXLS_CV_MAX) {
       fxls_flush(ctx);
+      (void) fxls_room(n - 2);     /* the next set's range, for a fan bigger than it */
+   }
    for (i = 0; i < n; i++) {
       if (elts[i] < count) {
          g[i] = elts[i];
@@ -477,6 +509,32 @@ fxlsInstallRender(GLcontext *ctx,
    tnl->Driver.Render.ClippedPolygon = fxls_clipped_poly;
 }
 
+/* the triangles the draw's primitives make before any clipping - what its
+ * sets begin sized to (a clipped fan that makes more grows its set) */
+static GLuint
+fxls_draw_tris(const struct vertex_buffer *VB)
+{
+   GLuint i, t = 0;
+
+   for (i = 0; i < VB->PrimitiveCount && t < FXLS_SET_TRIS; i++) {
+      const GLuint n = VB->Primitive[i].count;
+      switch (VB->Primitive[i].mode & PRIM_MODE_MASK) {
+      case GL_POINTS: case GL_LINES: case GL_LINE_LOOP: case GL_LINE_STRIP:
+         break;
+      case GL_TRIANGLES:
+         t += n / 3;
+         break;
+      case GL_QUADS:
+         t += (n / 4) * 2;
+         break;
+      default:          /* strips, fans, quad strips, polygons: at most n - 2 */
+         t += n > 2 ? n - 2 : 0;
+         break;
+      }
+   }
+   return t;
+}
+
 /* fxtris.c fxlsTryRender, from fxvb.c fxCheckTexSizes: the render start of a
  * candidate (fxDDChooseRenderState), after the projective switch there - the
  * clip interpolation wrapped is the one this draw uses - and after
@@ -526,6 +584,7 @@ fxlsRenderStart(GLcontext *ctx)
       fxls_why[FXLS_WHY_ARRAYS]++;
       return GL_FALSE;
    }
+   fxls_draw_bits = fxls_set_bits_for(fxls_draw_tris(VB));
    for (i = 0; i < count; i++) {
       const GLfloat *p = (const GLfloat *) ((const GLubyte *) tc->data + i * tc->stride);
       fxls_l[i][0] = p[0];
@@ -552,12 +611,12 @@ fxlsLeaveTriangles(GLcontext *ctx)
 void
 fxlsLogTotals(void)
 {
-   rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 (revision 3) - %lu vertex-mode DOT3 draw(s) cut where "
+   rgl_log("lightsplit totals: RETROGL_LIGHTSPLIT=1 (revision 4) - %lu vertex-mode DOT3 draw(s) cut where "
            "their light term needed it; drawn as 0.1.99 drew them: %lu walked twice (two-sided "
            "stencil, colour sum), %lu for a stencil write or a depth test the pieces could "
            "change, %lu writing colour, %lu alpha-tested, %lu whose light vectors could not be "
            "held, %lu without a normalisation-cube term per vertex; %lu triangle(s), %lu with no "
-           "candidate edge drawn at once, the rest in %lu edge set(s), candidate edges %lu "
+           "candidate edge drawn at once, the rest in %lu edge set(s) (%lu growth(s) to a bigger range on the way), candidate edges %lu "
            "shared and %lu outline (left whole), %lu triangle(s) cut "
            "into %lu piece(s) with %lu midpoint vertices, nothing drawn under them; %lu piece "
            "batch(es) drawn LEQUAL %d steps nearer with depth writes off (GL_EQUAL, GL_LEQUAL); "
@@ -565,7 +624,7 @@ fxlsLogTotals(void)
            "at once as 0.1.99 did (the gather could not hold them)",
            fxls_draws, fxls_why[FXLS_WHY_WALKS], fxls_why[FXLS_WHY_DEPTH],
            fxls_why[FXLS_WHY_RGB], fxls_why[FXLS_WHY_ATEST], fxls_why[FXLS_WHY_ARRAYS],
-           fxls_noterms, fxls_tris, fxls_quick, fxls_sets, fxls_shared, fxls_outline, fxls_cut,
+           fxls_noterms, fxls_tris, fxls_quick, fxls_sets, fxls_grown, fxls_shared, fxls_outline, fxls_cut,
            fxls_pieces, fxls_mids, fxls_relaxed, FXCF_SPLIT_BIAS, fxls_clipfix, fxls_lost);
 }
 
