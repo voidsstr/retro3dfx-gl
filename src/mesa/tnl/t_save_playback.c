@@ -105,6 +105,8 @@ static void _tnl_bind_vertex_list( GLcontext *ctx,
    VB->ObjPtr = VB->AttribPtr[_TNL_ATTRIB_POS];
    VB->NormalPtr = VB->AttribPtr[_TNL_ATTRIB_NORMAL];
    VB->ColorPtr[0] = VB->AttribPtr[_TNL_ATTRIB_COLOR0];
+   VB->ColorUB = NULL;   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR: arrays only */
+   VB->ColorUBVec = NULL;
    VB->ColorPtr[1] = 0;
    VB->IndexPtr[0] = VB->AttribPtr[_TNL_ATTRIB_INDEX];
    VB->IndexPtr[1] = 0;

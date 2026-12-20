@@ -1231,6 +1231,10 @@ unsigned long fxcull_tris, fxcull_dropped;
  * to C:\retrogl.log at exit. */
 int fxstrip_min = 0, fxstrip_known = 1;
 unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
+/* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): read once per
+ * process (fxsetup.c fxDoom3ReadSwitches); tnl's counters go to the log at
+ * context destruction (fxapi.c) */
+int fxubcol_on = 0, fxubcol_known = 1;
 
 static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
                                               GLuint count, GLuint flags )
@@ -1609,6 +1613,22 @@ static void fxRunPipeline( GLcontext *ctx )
    if (fxMesa->d3state == FXD3S_CUBE && !fxMesa->fallback && !fxMesa->cfRasterOK) {
       fxcf_noraster++;
       return;
+   }
+
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): whether only
+    * the emit reads this draw's colours, from the state just validated above;
+    * _tnl_run_pipeline makes the float copy of a deferred byte array unless
+    * this says so, and clears it */
+   if (TNL_CONTEXT(ctx)->vb.ColorUB) {
+      fxubcol_facts f;
+      f.on = fxubcol_on;
+      f.packed = FX_PACKEDCOLOR;
+      f.fallback = fxMesa->fallback != 0;
+      f.lighting = ctx->Light.Enabled;
+      f.vprogram = ctx->VertexProgram._Enabled;
+      f.render = ctx->RenderMode == GL_RENDER;
+      f.d3state = (int) fxMesa->d3state;
+      TNL_CONTEXT(ctx)->ColorUBAccept = fxubcol_accept(&f) ? GL_TRUE : GL_FALSE;
    }
 
    /* [retro3dfx] FX_PROFILE=1: the multitexture cost is flat against

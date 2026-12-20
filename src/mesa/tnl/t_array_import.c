@@ -107,6 +107,60 @@ static void _tnl_import_color( GLcontext *ctx,
 }
 
 
+/* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (drivers/glide/fxubcol.h):
+ * whether this draw's colour array can be left as the client's bytes - a
+ * GL_UNSIGNED_BYTE array of 3 or 4 components that the array cache hands
+ * back as it is (no copy made: the bytes the float import would have read).
+ * Recorded in VB->ColorUB; array_inputs.Color is left with no data until
+ * _tnl_vb_color_floats. */
+static GLboolean _tnl_defer_color( GLcontext *ctx )
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct vertex_buffer *VB = &tnl->vb;
+   struct tnl_vertex_arrays *inputs = &tnl->array_inputs;
+   struct gl_client_array *ub;
+   GLboolean is_writeable = GL_TRUE;
+
+   if (!tnl->ColorUBDefer || !ctx->Array.Color.Enabled
+       || ctx->Array.Color.Type != GL_UNSIGNED_BYTE
+       || (ctx->Array.Color.Size != 3 && ctx->Array.Color.Size != 4))
+      return GL_FALSE;
+   ub = _ac_import_color(ctx, GL_UNSIGNED_BYTE, 0, 4, GL_FALSE, &is_writeable);
+   if (!ub || is_writeable || ub->Type != GL_UNSIGNED_BYTE
+       || (ub->Size != 3 && ub->Size != 4) || ub->StrideB <= 0 || !ub->Ptr)
+      return GL_FALSE;   /* a copy, or not the client's bytes: the floats as before */
+
+   VB->ColorUB = (const GLubyte *) ub->Ptr;
+   VB->ColorUBStride = (GLuint) ub->StrideB;
+   VB->ColorUBSize = (GLuint) ub->Size;
+   inputs->Color.data = NULL;   /* no floats until _tnl_vb_color_floats */
+   inputs->Color.start = NULL;
+   inputs->Color.stride = 4 * sizeof(GLfloat);
+   inputs->Color.size = ub->Size;
+   VB->ColorUBVec = &inputs->Color;
+   tnl->ColorUBDeferred++;
+   return GL_TRUE;
+}
+
+/* [retro3dfx 0.1.103 candidate] The float copy of a colour array
+ * _tnl_vb_bind_arrays left as bytes: made by _tnl_run_pipeline unless the
+ * driver said only its emit reads this draw's colours. ColorPtr[0] and
+ * AttribPtr[_TNL_ATTRIB_COLOR0] already point at array_inputs.Color. */
+void _tnl_vb_color_floats( GLcontext *ctx )
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct vertex_buffer *VB = &tnl->vb;
+
+   if (!VB->ColorUB)
+      return;
+   VB->ColorUB = NULL;
+   VB->ColorUBVec = NULL;
+   _tnl_import_color( ctx, 0, 0 );
+   tnl->array_inputs.Color.count = VB->Count;
+   tnl->ColorUBMade++;
+}
+
+
 static void _tnl_import_secondarycolor( GLcontext *ctx,
 					GLboolean writeable,
 					GLboolean stride )
@@ -250,6 +304,8 @@ void _tnl_vb_bind_arrays( GLcontext *ctx, GLint start, GLint end)
 
    VB->Count = end - start;
    VB->Elts = NULL;
+   VB->ColorUB = NULL;   /* [retro3dfx 0.1.103 candidate] set below, this draw only */
+   VB->ColorUBVec = NULL;
 
    _ac_import_range( ctx, start, end );
 
@@ -284,7 +340,10 @@ void _tnl_vb_bind_arrays( GLcontext *ctx, GLint start, GLint end)
       }
       else if (index == VERT_ATTRIB_COLOR0) {
          if (inputs & _TNL_BIT_COLOR0) {
-            _tnl_import_color( ctx, 0, 0 );
+            /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR: the client's
+             * bytes, the floats made only if something reads them */
+            if (!_tnl_defer_color( ctx ))
+               _tnl_import_color( ctx, 0, 0 );
             tmp->Color.count = VB->Count;
             VB->AttribPtr[_TNL_ATTRIB_COLOR0] = &tmp->Color;
          }

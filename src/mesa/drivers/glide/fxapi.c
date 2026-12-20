@@ -997,6 +997,12 @@ fxMesaCreateContext(GLuint win,
                        " RETROGL_CULL is on (the two do not combine)"
          : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
            " triangles in a row chain, the rest as lists");
+ /* [retro3dfx 0.1.103 candidate] fxubcol.h */
+ rgl_log("ubcolor: RETROGL_UBCOLOR=%d%s (fxubcol.h) - %s", fxubcol_on,
+         fxubcol_known ? "" : " [unknown value: 0 applies]",
+         fxubcol_on ? "a GL_UNSIGNED_BYTE colour array goes into the vertex as its own bytes"
+                      " when only the emit reads it (floats made otherwise)"
+                    : "every colour array is converted to floats and packed back");
  /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
   * chip's interpolation of it is off */
  rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,
@@ -1506,6 +1512,18 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  tnlr_u64_dec(d[5], n[TNLR_N_CLIENT]), tnlr_u64_dec(d[6], n[TNLR_N_OTHER]),
                  tnlr_u64_dec(d[7], n[TNLR_N_RECENT]), tnlr_u64_dec(d[8], n[TNLR_N_RECENTV]));
       }
+   }
+   /* [retro3dfx 0.1.103 candidate] fxubcol.h RETROGL_UBCOLOR: THIS context's
+    * draws whose colour array was left as bytes, and those of them whose
+    * floats were made after all (something else read them) */
+   if (fxubcol_on && fxMesa->glCtx && TNL_CONTEXT(fxMesa->glCtx)) {
+      const TNLcontext *tnl = TNL_CONTEXT(fxMesa->glCtx);
+      rgl_log("ubcolor totals: %lu draw(s) left their GL_UNSIGNED_BYTE colours as bytes;"
+              " %lu of them had the floats made (lighting, a vertex program, a fallback,"
+              " feedback or a DOOM 3 state), %lu went to the emit as bytes",
+              (unsigned long) tnl->ColorUBDeferred, (unsigned long) tnl->ColorUBMade,
+              (unsigned long) (tnl->ColorUBDeferred >= tnl->ColorUBMade
+                               ? tnl->ColorUBDeferred - tnl->ColorUBMade : 0));
    }
    /* [retro3dfx 0.1.95] tnl/t_vboguard.h: the vertex-buffer guard's process
     * totals (always printed: "0, 0" says it caught nothing) */

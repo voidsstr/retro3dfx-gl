@@ -63,6 +63,12 @@ static void TAG(emit)( GLcontext *ctx,
    GLfloat (*col)[4], (*spec)[4];
    GLuint tc0_stride, tc1_stride, col_stride, spec_stride;
    GLuint tc0_size, tc1_size, col_size;
+#if FX_PACKEDCOLOR
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): the client's
+    * colour bytes, while ColorPtr[0] is still the vector the deferral left */
+   const GLubyte *ubcol = NULL;
+   GLuint ubcol_stride = 0, ubcol_size = 0;
+#endif
    GLfloat (*proj)[4] = VB->NdcPtr->data; 
    GLuint proj_stride = VB->NdcPtr->stride;
    GLfloat (*psize)[4];
@@ -99,9 +105,19 @@ static void TAG(emit)( GLcontext *ctx,
    }
    
    if (IND & SETUP_RGBA) {
-      col = VB->ColorPtr[0]->data;
-      col_stride = VB->ColorPtr[0]->stride;
-      col_size = VB->ColorPtr[0]->size;
+#if FX_PACKEDCOLOR
+      if (VB->ColorUB && VB->ColorPtr[0] == VB->ColorUBVec) {
+         ubcol = VB->ColorUB;
+         ubcol_stride = VB->ColorUBStride;
+         ubcol_size = VB->ColorUBSize;
+      }
+      else
+#endif
+      {
+         col = VB->ColorPtr[0]->data;
+         col_stride = VB->ColorPtr[0]->stride;
+         col_size = VB->ColorPtr[0]->size;
+      }
    }
 
    if (IND & SETUP_SPEC) {
@@ -122,8 +138,14 @@ static void TAG(emit)( GLcontext *ctx,
 	 tc0 =  (GLfloat (*)[4])((GLubyte *)tc0 + start * tc0_stride);
       if (IND & SETUP_TMU1) 
 	 tc1 =  (GLfloat (*)[4])((GLubyte *)tc1 + start * tc1_stride);
-      if (IND & SETUP_RGBA) 
-	 STRIDE_4F(col, start * col_stride);
+      if (IND & SETUP_RGBA) {
+#if FX_PACKEDCOLOR
+	 if (ubcol)
+	    ubcol += start * ubcol_stride;
+	 else
+#endif
+	    STRIDE_4F(col, start * col_stride);
+      }
       if (IND & SETUP_SPEC)
 	 STRIDE_4F(spec, start * spec_stride);
       if (IND & SETUP_FOGC)
@@ -165,13 +187,20 @@ static void TAG(emit)( GLcontext *ctx,
       }
       if (IND & SETUP_RGBA) {
 #if FX_PACKEDCOLOR
-         FX_PACK_UBYTE(v->pargb[2], col[0][0]);
-         FX_PACK_UBYTE(v->pargb[1], col[0][1]);
-         FX_PACK_UBYTE(v->pargb[0], col[0][2]);
-         if (col_size == 4) {
-            FX_PACK_UBYTE(v->pargb[3], col[0][3]);
-         } else {
-            v->pargb[3] = 255;
+         if (ubcol) {   /* [retro3dfx 0.1.103 candidate] fxubcol.h */
+            fxubcol_pack(v->pargb, ubcol, ubcol_size);
+            ubcol += ubcol_stride;
+         }
+         else {
+            FX_PACK_UBYTE(v->pargb[2], col[0][0]);
+            FX_PACK_UBYTE(v->pargb[1], col[0][1]);
+            FX_PACK_UBYTE(v->pargb[0], col[0][2]);
+            if (col_size == 4) {
+               FX_PACK_UBYTE(v->pargb[3], col[0][3]);
+            } else {
+               v->pargb[3] = 255;
+            }
+            STRIDE_4F(col, col_stride);
          }
 #else  /* !FX_PACKEDCOLOR */
          CNORM(v->r, col[0][0]);
@@ -182,8 +211,8 @@ static void TAG(emit)( GLcontext *ctx,
          } else {
             v->a = 255.0f;
          }
-#endif /* !FX_PACKEDCOLOR */
 	 STRIDE_4F(col, col_stride);
+#endif /* !FX_PACKEDCOLOR */
       }
       if (IND & SETUP_SPEC) {
 #if FX_PACKEDCOLOR

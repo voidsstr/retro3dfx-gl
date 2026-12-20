@@ -957,6 +957,7 @@ extern int TDFX_DEBUG;
  * for a value that is none of the words. The counters are for the totals line
  * at context destruction (fxapi.c). */
 #include "fxdoom3.h"
+#include "fxubcol.h"    /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR: colour bytes into the vertex */
 #include "tnl/t_vboguard.h"   /* [retro3dfx 0.1.95] RETROGL_VBO and the vertex-buffer guard */
 #include "fxd3pal.h"    /* [retro3dfx 0.1.94] RETROGL_DOT3PAL: the DOT3 palette made cheap */
 #define FXD3S_NONE 0
@@ -1037,6 +1038,7 @@ extern void fxcfRenderFinish(GLcontext *ctx);
 extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
 /* [retro3dfx 0.1.101 candidate] RETROGL_CULL (fxcull.h, fxtris.c) */
 extern int fxcull_on, fxcull_known;
+extern int fxubcol_on, fxubcol_known;   /* [retro3dfx 0.1.103 candidate] fxubcol.h */
 extern unsigned long fxcull_tris, fxcull_dropped;
 extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
 /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS (fxstrip.h, fxtris.c) */

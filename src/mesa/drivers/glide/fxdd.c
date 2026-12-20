@@ -2087,6 +2087,9 @@ fxDDInitExtensions(GLcontext * ctx)
     * 1.3 refuses to start without cube maps and DOT3, and takes its one-draw
     * shadow-volume path with two-sided stencil. */
    fxDoom3ReadSwitches();
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): tnl may leave a
+    * GL_UNSIGNED_BYTE colour array unconverted (tnl/t_array_import.c) */
+   TNL_CONTEXT(ctx)->ColorUBDefer = fxubcol_on ? GL_TRUE : GL_FALSE;
    /* [retro3dfx 0.1.95] RETROGL_VBO (tnl/t_vboguard.h): by default withheld
     * from RETROGL_EMULATE's scope. DOOM 3's ARB interaction path sets its
     * vertex-colour pointer with the wrong buffer bound (draw_arb.cpp); in its

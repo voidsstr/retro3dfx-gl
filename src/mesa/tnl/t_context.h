@@ -456,6 +456,16 @@ struct vertex_buffer
    /* Private data from _tnl_render_stage that has no business being
     * in this struct.
     */
+
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (drivers/glide/fxubcol.h):
+    * this draw's GL_UNSIGNED_BYTE colour array, when _tnl_vb_bind_arrays left
+    * it unconverted - NULL otherwise. ColorUBVec is the vector ColorPtr[0]
+    * pointed at then (array_inputs.Color, whose data is NULL until
+    * _tnl_vb_color_floats makes the floats); a reader that finds ColorPtr[0]
+    * still equal to it reads the bytes, or has the floats made first. */
+   const GLubyte *ColorUB;
+   GLuint ColorUBStride, ColorUBSize;
+   GLvector4f *ColorUBVec;
 };
 
 
@@ -800,6 +810,16 @@ typedef struct
    /* ... and this context's counters (TNLR_N_*: 64-bit, zero at creation -
     * the context is CALLOC'd), logged at its destruction (fx: fxapi.c) */
    tnlr_u64 reuse_n[TNLR_N_NUM];
+
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (drivers/glide/fxubcol.h):
+    * ColorUBDefer - the driver lets _tnl_vb_bind_arrays leave a
+    * GL_UNSIGNED_BYTE colour array unconverted (set once, at context
+    * creation); ColorUBAccept - set by the driver just before
+    * _tnl_run_pipeline when only its emit reads this draw's colours, cleared
+    * by _tnl_run_pipeline. The counters: draws left unconverted, and those
+    * whose floats were made after all (zero at creation, logged by fx). */
+   GLboolean ColorUBDefer, ColorUBAccept;
+   GLuint ColorUBDeferred, ColorUBMade;
 
 } TNLcontext;
 

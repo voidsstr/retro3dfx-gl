@@ -30,6 +30,9 @@
 #include "t_context.h"
 
 extern void _tnl_vb_bind_arrays( GLcontext *ctx, GLint start, GLint end );
+/* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR: the deferred float copy of a
+ * GL_UNSIGNED_BYTE colour array (a no-op when none was deferred) */
+extern void _tnl_vb_color_floats( GLcontext *ctx );
 
 extern void _tnl_array_import_init( GLcontext *ctx );
 

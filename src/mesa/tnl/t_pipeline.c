@@ -37,6 +37,7 @@
 
 #include "t_context.h"
 #include "t_pipeline.h"
+#include "t_array_import.h"   /* [retro3dfx 0.1.103 candidate] _tnl_vb_color_floats */
 
 
 void _tnl_install_pipeline( GLcontext *ctx,
@@ -127,8 +128,18 @@ void _tnl_run_pipeline( GLcontext *ctx )
    unsigned short __tmp;
 #endif
 
-   if (!tnl->vb.Count)
+   if (!tnl->vb.Count) {
+      tnl->ColorUBAccept = GL_FALSE;
       return;
+   }
+
+   /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (drivers/glide/fxubcol.h):
+    * a colour array _tnl_vb_bind_arrays left as bytes gets its float copy
+    * now, before any stage reads it, unless the driver said only its emit
+    * reads this draw's colours. Asked again at every run. */
+   if (tnl->vb.ColorUB && !tnl->ColorUBAccept)
+      _tnl_vb_color_floats( ctx );
+   tnl->ColorUBAccept = GL_FALSE;
 
    pipe->run_state_changes = 0;
    pipe->run_input_changes = 0;
