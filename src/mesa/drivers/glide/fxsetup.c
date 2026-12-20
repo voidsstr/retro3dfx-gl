@@ -481,8 +481,10 @@ fxDoom3ReadSwitches(void)
    fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
    fxd3p_mode_cur = fxd3p_mode(getenv("RETROGL_DOT3PAL"), &fxd3p_known);
    /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where
-    * the chip's interpolation of it is off (default on) */
-   fxls_mode_cur = fxdm_onoff(getenv("RETROGL_LIGHTSPLIT"), &fxls_known);
+    * the chip's interpolation of it is off. Opt-in: the picture is closer to a
+    * full-OpenGL reference and DOOM 3 runs 5-12 % slower on .124 (retro-agent
+    * vcr-kmd/evidence/perf_1219/lsplit), so unset is 0.1.99's draw */
+   fxls_mode_cur = fxdm_offon(getenv("RETROGL_LIGHTSPLIT"), &fxls_known);
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
    fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);

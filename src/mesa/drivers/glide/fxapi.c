@@ -972,7 +972,7 @@ fxMesaCreateContext(GLuint win,
  /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
   * chip's interpolation of it is off */
  rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,
-         fxls_known ? "" : " [unknown value: 1 applies]",
+         fxls_known ? "" : " [unknown value: 0 applies]",
          fxls_mode_cur == FXDM_ON
          ? "a vertex-mode DOT3 triangle whose per-vertex light term the chip would"
            " interpolate badly is drawn whole and then cut at its edge midpoints, each new"
