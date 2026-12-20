@@ -1894,6 +1894,15 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    /* do we want dither? It just looks bad... */
    grEnable(GR_ALLOW_MIPMAP_DITHER);
 #endif
+   /* [retro3dfx 0.1.101 candidate] fxtrilin.h: RETROGL_TRILINEAR=dither draws a
+    * *_MIPMAP_LINEAR texture with GR_MIPMAP_NEAREST_DITHER (fxddtex.c), and Glide
+    * sends that as plain GR_MIPMAP_NEAREST unless GR_ALLOW_MIPMAP_DITHER is on -
+    * grSstWinOpen turns it off (h5 gsst.c). Wicked3D GL enables it the same way.
+    * The -cull2 candidate did not, and its "dither" frames were bit-identical to
+    * the nearest-mip ones on .124 (retro-agent vcr-kmd/evidence/perf_1219/trilin).
+    * Unset keeps Mesa's choice above: no dither. */
+   if (fxtri_mode_cur == FXTRI_DITHER)
+      grEnable(GR_ALLOW_MIPMAP_DITHER);
    /* [retro3dfx 0.1.80] QUIT-TRACE: grGlideGetState validates the state set
     * above (colour mask, render buffer, depth mode, LFB format) to hardware */
    rgl_sync_x("fxDDInitFxMesaContext: grGlideGetState (state to hw) ->");
