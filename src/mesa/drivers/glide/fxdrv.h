@@ -1035,6 +1035,9 @@ extern void fxcfRenderFinish(GLcontext *ctx);
  * fxsetup.c fxd3PaletteForDraw put a normalisation-cube term per vertex in
  * this draw's colour array. */
 extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
+/* [retro3dfx 0.1.101 candidate] RETROGL_CULL (fxcull.h, fxtris.c) */
+extern int fxcull_on, fxcull_known;
+extern unsigned long fxcull_tris, fxcull_dropped;
 extern void fxlsLogTotals(void);   /* the totals line, at context destruction (fxapi.c) */
 extern void fxlsInstallRender(GLcontext *ctx,
                               void (*points)(GLcontext *ctx, GLuint first, GLuint last),

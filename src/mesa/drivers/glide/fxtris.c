@@ -43,6 +43,7 @@
 #include "tnl/t_pipeline.h"
 
 #include "fxdrv.h"
+#include "fxcull.h"        /* [retro3dfx 0.1.101 candidate] RETROGL_CULL */
 
 
 GLboolean fxMultipass_ColorSum (GLcontext *ctx, GLuint pass);
@@ -1217,6 +1218,12 @@ static void (*fx_render_tab_verts[GL_POLYGON+2])(GLcontext *,
  * grDrawTriangle DLL call per triangle. Q3's world surfaces come through
  * here (glDrawElements/GL_TRIANGLES under compiled vertex arrays). */
 #define FX_ELT_CHUNK 768   /* verts per chunk; multiple of 3 */
+/* [retro3dfx 0.1.101 candidate] RETROGL_CULL=1 (fxcull.h): a back face is
+ * dropped here when Glide would drop it and the sign is beyond doubt. Read once
+ * per context (fxsetup.c); the counts go to C:\retrogl.log at exit. */
+int fxcull_on = 0, fxcull_known = 1;
+unsigned long fxcull_tris, fxcull_dropped;
+
 static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
                                               GLuint count, GLuint flags )
 {
@@ -1226,16 +1233,37 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
    static void *ptrs[FX_ELT_CHUNK];
    GLuint j = start;
    GLuint end = start + (count - start) / 3 * 3;
+   int cm;
    (void) flags;
 
    fxRenderPrimitive( ctx, GL_TRIANGLES );
+   /* after fxRenderPrimitive: fxRasterPrimitive -> fxSetupCull has set the
+    * mode Glide is about to use */
+   cm = fxcull_on ? (int) fxMesa->cullMode : FXCULL_DISABLE;
 
    while (j < end) {
       GLuint n = (end - j > FX_ELT_CHUNK) ? FX_ELT_CHUNK : (end - j);
       GLuint i;
-      for (i = 0; i < n; i++)
-         ptrs[i] = vertptr + elt[j + i];
-      grDrawVertexArray(GR_TRIANGLES, n, ptrs);
+      if (cm == FXCULL_DISABLE) {
+         for (i = 0; i < n; i++)
+            ptrs[i] = vertptr + elt[j + i];
+         grDrawVertexArray(GR_TRIANGLES, n, ptrs);
+      } else {
+         GLuint k = 0;
+         for (i = 0; i < n; i += 3) {
+            GrVertex *a = vertptr + elt[j + i];
+            GrVertex *b = vertptr + elt[j + i + 1];
+            GrVertex *c = vertptr + elt[j + i + 2];
+            if (fxcull_drop(&a->x, &b->x, &c->x, cm)) {
+               fxcull_dropped++;
+               continue;
+            }
+            ptrs[k++] = a; ptrs[k++] = b; ptrs[k++] = c;
+         }
+         fxcull_tris += n / 3;
+         if (k)
+            grDrawVertexArray(GR_TRIANGLES, k, ptrs);
+      }
       j += n;
    }
 }

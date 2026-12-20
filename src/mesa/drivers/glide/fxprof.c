@@ -37,6 +37,24 @@ static DWORD prof_cnt[PROF_SLOTS];
 static volatile LONG prof_run;
 static volatile DWORD prof_lastswap;
 static DWORD prof_samples, prof_idle, prof_dropped;
+
+/* [retro3dfx 0.1.101 candidate] RETROGL_PROF_FRAME=<ms> (1-1000): keep a
+ * frame's samples only when that frame, swap to swap, took at most <ms>. The
+ * 100 ms rule below counts a loading screen as busy, because it swaps every
+ * few tens of milliseconds while the engine reads its files: RtCW's
+ * "demo-only" profile held 4280 busy samples, about 8.5 s, for a 4.2 s demo,
+ * and its 6.7 % in ntdll was most likely that file I/O (a thread in a
+ * system call samples at ntdll's KiFastSystemCallRet) - retro-agent
+ * vcr-kmd/evidence/perf_1219/rtcw. The sampler holds a frame's samples
+ * until the render thread's next swap says how long the frame took. */
+#define PROF_PEND 2048u            /* samples held for one frame */
+#define PROF_DURS 1024u            /* frame lengths kept, by swap count */
+static DWORD prof_frame_ms;        /* 0 = the 100 ms rule */
+static volatile LONG prof_seq;     /* swaps so far */
+static volatile DWORD prof_dur[PROF_DURS];   /* ms, by (swap count & mask) */
+static LARGE_INTEGER prof_qpf, prof_prev;
+static DWORD prof_pend[PROF_PEND];
+static DWORD prof_frames_kept, prof_frames_long;
 static HANDLE prof_target, prof_thread;
 static char prof_path[MAX_PATH];
 
@@ -57,8 +75,39 @@ prof_main(LPVOID unused)
 {
    CONTEXT c;
    (void) unused;
+   LONG cur = prof_seq;               /* the frame the held samples belong to */
+   DWORD npend = 0;
+   int over = 0;                      /* that frame outgrew the hold: it is long */
    while (prof_run) {
       Sleep(1);
+      if (prof_frame_ms) {
+         LONG s = prof_seq;
+         if (s != cur) {
+            /* frame `cur` ended at the swap that made it cur + 1 */
+            if (!over && (DWORD) (s - cur) <= PROF_DURS
+                && prof_dur[(DWORD) cur & (PROF_DURS - 1)] <= prof_frame_ms) {
+               DWORD i;
+               for (i = 0; i < npend; i++)
+                  prof_add(prof_pend[i]);
+               prof_samples += npend;
+               prof_frames_kept++;
+            } else {
+               prof_idle += npend;
+               prof_frames_long++;
+            }
+            npend = 0;
+            over = 0;
+            cur = s;
+         }
+         if (over || npend >= PROF_PEND) { over = 1; prof_idle++; continue; }
+         if (SuspendThread(prof_target) == (DWORD) -1)
+            break;
+         c.ContextFlags = CONTEXT_CONTROL;
+         if (GetThreadContext(prof_target, &c))
+            prof_pend[npend++] = c.Eip;
+         ResumeThread(prof_target);
+         continue;
+      }
       if (GetTickCount() - prof_lastswap > 100) { prof_idle++; continue; }
       if (SuspendThread(prof_target) == (DWORD) -1)
          break;                       /* the thread is gone */
@@ -69,6 +118,7 @@ prof_main(LPVOID unused)
       }
       ResumeThread(prof_target);
    }
+   prof_idle += npend;                /* the last frame never ended */
    return 0;
 }
 
@@ -92,6 +142,15 @@ fxProfStart(void)
       if (f) ((UINT (WINAPI *)(UINT)) f)(1);
    }
    prof_lastswap = GetTickCount() - 1000;
+   {  /* [retro3dfx 0.1.101 candidate] RETROGL_PROF_FRAME */
+      const char *fr = getenv("RETROGL_PROF_FRAME");
+      long ms = fr ? strtol(fr, NULL, 10) : 0;
+      if (ms > 0 && ms <= 1000 && QueryPerformanceFrequency(&prof_qpf)
+          && prof_qpf.QuadPart > 0) {
+         QueryPerformanceCounter(&prof_prev);
+         prof_frame_ms = (DWORD) ms;
+      }
+   }
    prof_run = 1;
    prof_thread = CreateThread(NULL, 0, prof_main, NULL, 0, &tid);
    if (!prof_thread) {
@@ -100,14 +159,25 @@ fxProfStart(void)
       return;
    }
    SetThreadPriority(prof_thread, THREAD_PRIORITY_TIME_CRITICAL);
-   rgl_log("fxprof: sampling render thread %lu -> %s",
-           (unsigned long) GetCurrentThreadId(), prof_path);
+   rgl_log("fxprof: sampling render thread %lu -> %s (%s)",
+           (unsigned long) GetCurrentThreadId(), prof_path,
+           prof_frame_ms ? "frames up to RETROGL_PROF_FRAME ms" : "a swap in the last 100 ms");
 }
 
 void
 fxProfFrame(void)
 {
    prof_lastswap = GetTickCount();
+   if (prof_frame_ms) {   /* 0 unless RETROGL_PROF and RETROGL_PROF_FRAME are set */
+      LARGE_INTEGER now;
+      LONG s = prof_seq;
+      LONGLONG d;
+      QueryPerformanceCounter(&now);
+      d = ((now.QuadPart - prof_prev.QuadPart) * 1000) / prof_qpf.QuadPart;
+      prof_dur[(DWORD) s & (PROF_DURS - 1)] = d > 0xFFFFFFF ? 0xFFFFFFFu : (DWORD) d;
+      prof_prev = now;
+      InterlockedIncrement((LONG *) &prof_seq);   /* publishes the length above */
+   }
 }
 
 void
@@ -126,9 +196,11 @@ fxProfStop(void)
       rgl_log("fxprof: cannot write %s", prof_path);
       return;
    }
-   fprintf(f, "# retrogl fxprof v1 samples=%lu idle=%lu dropped=%lu\n",
+   fprintf(f, "# retrogl fxprof v1 samples=%lu idle=%lu dropped=%lu frame_ms=%lu"
+              " frames_kept=%lu frames_long=%lu\n",
            (unsigned long) prof_samples, (unsigned long) prof_idle,
-           (unsigned long) prof_dropped);
+           (unsigned long) prof_dropped, (unsigned long) prof_frame_ms,
+           (unsigned long) prof_frames_kept, (unsigned long) prof_frames_long);
    for (k = 0; k < PROF_SLOTS; k++) {
       MEMORY_BASIC_INFORMATION mbi;
       char mod[MAX_PATH];

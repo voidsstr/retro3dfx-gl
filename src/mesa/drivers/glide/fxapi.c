@@ -102,6 +102,9 @@ cleangraphics(void)
 {
    glbProcessExiting = 1;
    fxProfStop();   /* [retro3dfx] 0.1.67: writes RETROGL_PROF, if armed */
+   if (fxcull_on)   /* [retro3dfx 0.1.101 candidate] RETROGL_CULL */
+      rgl_log("cull totals: %lu of %lu triangles dropped in the ICD",
+              fxcull_dropped, fxcull_tris);
    if (fxMesaCurrentCtx) {
       glbTotNumCtx = 1;
       fxMesaDestroyContext(fxMesaCurrentCtx);   /* -> fxCloseHardware */
@@ -969,6 +972,12 @@ fxMesaCreateContext(GLuint win,
          : "each palette from cached decoded normals in integer arithmetic (bit-exact to"
            " 0.1.93's), a flat palette keyed without its light texel, and not sent when"
            " the table holds it at the card's 6-bit precision");
+ /* [retro3dfx 0.1.101 candidate] fxcull.h */
+ rgl_log("cull: RETROGL_CULL=%d%s (fxcull.h) - %s", fxcull_on,
+         fxcull_known ? "" : " [unknown value: 0 applies]",
+         fxcull_on ? "a back face Glide would drop is dropped in the ICD when its"
+                     " sign is beyond doubt"
+                   : "every triangle goes to Glide, which culls");
  /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
   * chip's interpolation of it is off */
  rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,

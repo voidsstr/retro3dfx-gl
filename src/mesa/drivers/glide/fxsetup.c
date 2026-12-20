@@ -485,6 +485,9 @@ fxDoom3ReadSwitches(void)
     * full-OpenGL reference and DOOM 3 runs 5-12 % slower on .124 (retro-agent
     * vcr-kmd/evidence/perf_1219/lsplit), so unset is 0.1.99's draw */
    fxls_mode_cur = fxdm_offon(getenv("RETROGL_LIGHTSPLIT"), &fxls_known);
+   /* [retro3dfx 0.1.101 candidate] fxcull.h: drop a back face in the ICD when
+    * Glide would drop it and the sign is beyond doubt. Opt-in */
+   fxcull_on = fxdm_offon(getenv("RETROGL_CULL"), &fxcull_known) == FXDM_ON;
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
    fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
