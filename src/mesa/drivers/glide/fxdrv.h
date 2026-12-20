@@ -1038,6 +1038,11 @@ extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
 /* [retro3dfx 0.1.101 candidate] RETROGL_CULL (fxcull.h, fxtris.c) */
 extern int fxcull_on, fxcull_known;
 extern unsigned long fxcull_tris, fxcull_dropped;
+extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
+#ifndef FXTRI_NEAREST
+#define FXTRI_NEAREST 0
+#define FXTRI_DITHER  1
+#endif
 extern void fxlsLogTotals(void);   /* the totals line, at context destruction (fxapi.c) */
 extern void fxlsInstallRender(GLcontext *ctx,
                               void (*points)(GLcontext *ctx, GLuint first, GLuint last),

@@ -972,6 +972,13 @@ fxMesaCreateContext(GLuint win,
          : "each palette from cached decoded normals in integer arithmetic (bit-exact to"
            " 0.1.93's), a flat palette keyed without its light texel, and not sent when"
            " the table holds it at the card's 6-bit precision");
+ /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
+ rgl_log("trilinear: RETROGL_TRILINEAR=%s%s (fxtrilin.h) - %s",
+         fxtri_mode_cur == FXTRI_DITHER ? "dither" : "0",
+         fxtri_known ? "" : " [unknown value: 0 applies]",
+         !fxMesa->HaveCmbExt ? "this board takes the two-TMU trilinear path; the switch does not apply"
+         : fxtri_mode_cur == FXTRI_DITHER ? "a *_MIPMAP_LINEAR request is drawn with the chip's LOD dither"
+         : "a *_MIPMAP_LINEAR request is drawn from the nearest mip level");
  /* [retro3dfx 0.1.101 candidate] fxcull.h */
  rgl_log("cull: RETROGL_CULL=%d%s (fxcull.h) - %s", fxcull_on,
          fxcull_known ? "" : " [unknown value: 0 applies]",

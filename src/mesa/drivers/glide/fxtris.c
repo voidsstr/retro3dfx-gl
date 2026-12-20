@@ -1222,6 +1222,7 @@ static void (*fx_render_tab_verts[GL_POLYGON+2])(GLcontext *,
  * dropped here when Glide would drop it and the sign is beyond doubt. Read once
  * per context (fxsetup.c); the counts go to C:\retrogl.log at exit. */
 int fxcull_on = 0, fxcull_known = 1;
+int fxtri_mode_cur = 0, fxtri_known = 1;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h, read in fxsetup.c */
 unsigned long fxcull_tris, fxcull_dropped;
 
 static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,

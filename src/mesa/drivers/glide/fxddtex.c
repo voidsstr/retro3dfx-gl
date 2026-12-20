@@ -347,6 +347,12 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
 	    ti->minFilt = GR_TEXTUREFILTER_POINT_SAMPLED;
 	    break;
          }
+         if (fxtri_mode_cur == FXTRI_DITHER) {   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
+            ti->mmMode = GR_MIPMAP_NEAREST_DITHER;
+            ti->minFilt = GR_TEXTUREFILTER_POINT_SAMPLED;
+            ti->LODblend = FXFALSE;
+            break;
+         }
       case GL_NEAREST_MIPMAP_NEAREST:
 	 ti->mmMode = GR_MIPMAP_NEAREST;
 	 ti->minFilt = GR_TEXTUREFILTER_POINT_SAMPLED;
@@ -368,6 +374,12 @@ fxDDTexParam(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj,
                ti->LODblend = FXFALSE;
             }
             ti->minFilt = GR_TEXTUREFILTER_BILINEAR;
+            break;
+         }
+         if (fxtri_mode_cur == FXTRI_DITHER) {   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
+            ti->mmMode = GR_MIPMAP_NEAREST_DITHER;
+            ti->minFilt = GR_TEXTUREFILTER_BILINEAR;
+            ti->LODblend = FXFALSE;
             break;
          }
       case GL_LINEAR_MIPMAP_NEAREST:
