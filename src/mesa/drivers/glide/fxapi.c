@@ -46,6 +46,7 @@
 #include "fxcaps.h"   /* [retro3dfx 0.1.93] capability markers for the 3dfx Control Panel */
 #include "tnl/t_context.h" /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE: TNLcontext reuse_n, t_reuse.h */
 #include "fxcube.h"   /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (FXCF_SPLIT_BIAS) */
+#include "fxstrip.h"  /* [retro3dfx 0.1.105 candidate] RETROGL_STRIPS: FXSTRIP_SEL_* for the log */
 
 #include "drivers/common/driverfuncs.h"
 
@@ -106,9 +107,11 @@ cleangraphics(void)
       rgl_log("cull totals: %lu of %lu triangles dropped in the ICD",
               fxcull_dropped, fxcull_tris);
    if (fxstrip_min)   /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
-      rgl_log("strip totals: %lu of %lu listed triangles sent in %lu strip(s), the rest"
-              " in %lu list call(s)", fxstrip_stripped, fxstrip_tris, fxstrip_strips,
-              fxstrip_lists);
+      rgl_log("strip totals: %lu of %lu listed triangles sent in %lu strip(s), %lu in %lu"
+              " fan(s), the rest in %lu list call(s); the exact rule ended %lu fan(s) at a"
+              " y tie and %lu at an area in doubt", fxstrip_stripped, fxstrip_tris,
+              fxstrip_strips, fxstrip_fanned, fxstrip_fans, fxstrip_lists, fxstrip_xties,
+              fxstrip_xareas);
    if (fxMesaCurrentCtx) {
       glbTotNumCtx = 1;
       fxMesaDestroyContext(fxMesaCurrentCtx);   /* -> fxCloseHardware */
@@ -989,14 +992,27 @@ fxMesaCreateContext(GLuint win,
          fxcull_on ? "a back face Glide would drop is dropped in the ICD when its"
                      " sign is beyond doubt"
                    : "every triangle goes to Glide, which culls");
- /* [retro3dfx 0.1.102 candidate] fxstrip.h */
- rgl_log("strips: RETROGL_STRIPS=%d%s (fxstrip.h) - %s", fxstrip_min,
+ /* [retro3dfx 0.1.102 candidate] fxstrip.h; [0.1.105 candidate] the exact
+  * rule (fxstrip_select) is the default: the word after "(fxstrip.h)" says
+  * which builder runs - "exact", "0.1.102" or "off" */
+ rgl_log("strips: RETROGL_STRIPS=%d%s (fxstrip.h) %s - %s", fxstrip_min,
          fxstrip_known ? "" : " [unknown value: 0 applies]",
-         !fxstrip_min ? "an indexed GL_TRIANGLES list goes to Glide as a list"
+         fxstrip_sel == FXSTRIP_SEL_EXACT ? "exact"
+         : fxstrip_sel == FXSTRIP_SEL_OLD ? "0.1.102" : "off",
+         !fxstrip_min && fxstrip_d3
+           ? "an indexed GL_TRIANGLES list goes to Glide as a list: strips stay off in"
+             " DOOM 3 (RETROGL_EMULATE's scope, or the image is doom3*.exe)"
+         : !fxstrip_min ? "an indexed GL_TRIANGLES list goes to Glide as a list"
          : fxcull_on ? "an indexed GL_TRIANGLES list goes to Glide as a list while"
                        " RETROGL_CULL is on (the two do not combine)"
+         : fxstrip_sel == FXSTRIP_SEL_EXACT
+           ? "an indexed GL_TRIANGLES list goes to Glide as fans wherever its triangles"
+             " in a row are a fan's own triples (pivot, the last one's third vertex, a"
+             " new one) with no y tie and no area in doubt - the order the setup sees is"
+             " the list's - the rest as lists"
          : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
-           " triangles in a row chain, the rest as lists");
+           " triangles in a row chain, the rest as lists - 0.1.102's builder, NOT"
+           " exact (for an A/B)");
  /* [retro3dfx 0.1.104] fxubcol.h, on by default */
  rgl_log("ubcolor: RETROGL_UBCOLOR=%d%s (fxubcol.h) - %s", fxubcol_on,
          fxubcol_known ? "" : " [unknown value: 1 applies]",

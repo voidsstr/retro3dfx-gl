@@ -1044,6 +1044,11 @@ extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtri
 /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS (fxstrip.h, fxtris.c) */
 extern int fxstrip_min, fxstrip_known;
 extern unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
+/* [retro3dfx 0.1.105 candidate] the exact rule (fxstrip.h fxstrip_select,
+ * fxstrip_build_exact): the selection (FXSTRIP_SEL_*), whether this process
+ * is DOOM 3's (strips off), the fans sent and the fans the rule cut */
+extern int fxstrip_sel, fxstrip_d3;
+extern unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas;
 #ifndef FXTRI_NEAREST
 #define FXTRI_NEAREST 0
 #define FXTRI_DITHER  1

@@ -24,6 +24,10 @@
  * Pure index arithmetic: no Mesa, no Glide, no Win32, so a host test compiles
  * this file as it is (with fxdoom3.h before it, for fxstrip_mode's words).
  * Written for this ICD (no code from any engine or driver).
+ *
+ * [retro3dfx 0.1.105 candidate] The builder above is NOT exact on the chip
+ * (see THE EXACT RULE at the end of this file): it stays for A/B behind
+ * RETROGL_STRIPS=2..64, and the default is fxstrip_build_exact.
  */
 #ifndef FXSTRIP_H
 #define FXSTRIP_H
@@ -41,7 +45,10 @@
  *   1, on, yes, true           - FXSTRIP_MIN_DEFAULT
  *   2 .. 64                    - that many triangles
  * Anything else is off, with *known = 0 (fxdm_offon's rule: an opt-in switch
- * never turns on by accident). Needs fxdoom3.h (fxdm_offon) first. */
+ * never turns on by accident). Needs fxdoom3.h (fxdm_offon) first.
+ * [0.1.105 candidate] This is 0.1.102's reading. The ICD reads RETROGL_STRIPS
+ * through fxstrip_select (below), which takes unset, empty and "exact" to the
+ * exact rule before it asks this function about any other value. */
 static __inline int
 fxstrip_mode(const char *e, int *known)
 {
@@ -68,7 +75,8 @@ fxstrip_mode(const char *e, int *known)
 }
 
 typedef struct {
-   unsigned short strip;   /* 1: a strip of `count` vertices; 0: `count` independent triangles */
+   unsigned short strip;   /* 1: a strip of `count` vertices; 0: `count` independent triangles;
+                            * 2: a fan of `count` vertices (FXSTRIP_RUN_*, 0.1.105 candidate) */
    unsigned short count;
 } fxstrip_run;
 
@@ -158,6 +166,267 @@ fxstrip_build(const unsigned *tri, int n, int min_len, int max_count,
       } else {
          if (!nr || runs[nr - 1].strip || runs[nr - 1].count >= max_count) {
             runs[nr].strip = 0;
+            runs[nr].count = 0;
+            nr++;
+         }
+         out[o++] = t0[0];
+         out[o++] = t0[1];
+         out[o++] = t0[2];
+         runs[nr - 1].count++;
+         t++;
+      }
+   }
+   *nout = o;
+   return nr;
+}
+
+/* =====================================================================
+ * [retro3dfx 0.1.105 candidate] THE EXACT RULE - RETROGL_STRIPS' default.
+ *
+ * WHY: 0.1.102's strips save Glide most of a list's vertex traffic -
+ * RETROGL_STRIPS=2 was +1.2 % in Quake III and +2.3 % in RtCW at
+ * 1024x768x16, +4.6 % in RtCW at 640x480 (retro-agent vcr-kmd/evidence/
+ * perf_1220/ubcolor) - but its pictures are not the list's: 7 pixels of a
+ * 32-bit Quake III frame differ by 2 LSB. A strip gives the chip's triangle
+ * setup the same three vertices in another ORDER, and the setup's arithmetic
+ * can depend on the order:
+ *  - MAME (src/devices/video/voodoo_2.cpp, setup_and_draw_triangle) does not
+ *    sort: the FIRST vertex it holds is the reference of every start value
+ *    and gradient. A strip shifts its slots (0 <- 1 <- 2 <- new), so strip
+ *    triangle k is (s[k], s[k+1], s[k+2]): an odd one starts from the vertex
+ *    a consistently wound list triangle has second.
+ *  - 86Box (src/video/vid_voodoo_setup.c, voodoo_triangle_setup) sorts the
+ *    three by y and computes from the top one, so only a y TIE lets the order
+ *    matter; it replaces the oldest slot (strip) or the second oldest (fan)
+ *    and toggles the cull ping-pong after every triangle.
+ * The two disagree, and how the VSA-100 orders its slots is unmeasured
+ * (retro-3dfx FINDINGS, 2026-12-20). No ROTATION of a triangle is therefore
+ * known to be exact, and the default sends no strip.
+ *
+ * WHAT BOTH MODELS DRAW EXACTLY: a FAN whose triangles are the list's own
+ * triples. A fan keeps its first vertex and moves the other two (Voodoo2
+ * spec r1.16, 5.70: "only the last 2 get modified"). For list triangles
+ * (p, a, b), (p, b, c), (p, c, d) ... MAME sees exactly the list's triples
+ * (and does not ping-pong a fan); 86Box sees every odd one with its last two
+ * vertices swapped and ping-pongs its cull back - the same three vertices,
+ * so the same y sort, so the same setup, unless two of them tie in y. Even
+ * 86Box's slots under MAME's arithmetic would be exact: with the first vertex
+ * held, swapping the other two only swaps each pair of products, so every
+ * numerator and the divisor change sign together, exactly.
+ * The first triangle of a fan reaches the setup through the same begin /
+ * draw / draw as a list triangle (Glide's list packet begins at every third
+ * vertex, gxdraw.c _grDrawTriangleList). A strip is never order-preserving:
+ * for its odd triangle to be the list's own triple, two consecutive list
+ * triangles would run their shared edge the same way - opposite windings,
+ * which the strip's ping-pong then culls the wrong way.
+ *
+ * So fxstrip_build_exact sends consecutive list triangles as ONE
+ * GR_TRIANGLE_FAN only when:
+ *  - each is (pivot, the previous one's third vertex, a new one), in the
+ *    list's own order - the order the setup sees is the list's;
+ *  - no two vertices of a continuing triangle are within FXSTRIP_YTIE (1/8
+ *    pixel, twice the setup's 1/16 snap) in y - the tie rule;
+ *  - every triangle of the fan has three different indices and an area
+ *    clearly away from zero (fxstrip_area_ok), so Glide's software cull of
+ *    the list (gxdraw.c _grTriCullTest) and the chip's cull of the fan cannot
+ *    decide it differently, whatever order or snap the chip computes it in.
+ * Everything else goes into list runs, exactly as 0.1.104 sends it.
+ * ===================================================================== */
+
+/* fxstrip_run.strip: what a run is */
+#define FXSTRIP_RUN_LIST  0   /* `count` independent triangles */
+#define FXSTRIP_RUN_STRIP 1   /* a strip of `count` vertices (fxstrip_build) */
+#define FXSTRIP_RUN_FAN   2   /* a fan of `count` vertices (fxstrip_build_exact) */
+
+/* fxstrip_select: what RETROGL_STRIPS selects */
+#define FXSTRIP_SEL_OFF   0   /* the list path: 0.1.101's renderer */
+#define FXSTRIP_SEL_OLD   1   /* fxstrip_build at fxstrip_mode's length - NOT exact, for A/B */
+#define FXSTRIP_SEL_EXACT 2   /* fxstrip_build_exact - the default */
+
+#define FXSTRIP_EXACT_MIN 2               /* the shortest fan sent as one: 4 vertices for 6 */
+#define FXSTRIP_YTIE      0.125f          /* closer than this in y is a tie */
+#define FXSTRIP_SNAP      0.0625f         /* the setup's grid: 1/16 pixel (12.4 vertex registers) */
+#define FXSTRIP_AREA_REL  (1.0f / 65536.0f)   /* fxcull.h's margin: another evaluation order */
+
+/* RETROGL_STRIPS as the 0.1.105 candidate reads it -> FXSTRIP_SEL_*, and
+ * *min_len (may be NULL) the shortest run its builder sends, 0 when off:
+ *   unset, empty, "exact"        - FXSTRIP_SEL_EXACT (FXSTRIP_EXACT_MIN)
+ *   a value fxstrip_mode reads   - what 0.1.102 made of it: 0 or an off word
+ *                                  is the list path; 1, an on word, 2..64 is
+ *                                  0.1.102's builder at that length (A/B)
+ *   anything else                - the list path, *known = 0 (as 0.1.102)
+ * in_doom3 (fxsetup.c: RETROGL_EMULATE's scope, or the image is doom3*.exe)
+ * makes it FXSTRIP_SEL_OFF whatever the value: DOOM 3 ran 3.4 % slower with
+ * strips (perf_1220/d3split), and its emulated DOT3 / cube draws stay as
+ * they were. */
+static __inline int
+fxstrip_select(const char *e, int in_doom3, int *min_len, int *known)
+{
+   int sel, m, k = 1;
+
+   if (fxdm_unset(e) || fxdm_word(e, "exact")) {
+      sel = FXSTRIP_SEL_EXACT;
+      m = FXSTRIP_EXACT_MIN;
+   } else {
+      m = fxstrip_mode(e, &k);
+      sel = m ? FXSTRIP_SEL_OLD : FXSTRIP_SEL_OFF;
+   }
+   if (in_doom3) {
+      sel = FXSTRIP_SEL_OFF;
+      m = 0;
+   }
+   if (min_len)
+      *min_len = m;
+   if (known)
+      *known = k;
+   return sel;
+}
+
+/* vertex i of xy: its x at [0], its y at [1] (a GrVertex array: x, y first;
+ * stride = sizeof(GrVertex) / sizeof(float)) */
+static __inline const float *
+fxstrip_v(const float *xy, int stride, unsigned i)
+{
+   return xy + (unsigned) stride * i;
+}
+
+static __inline float
+fxstrip_absf(float v)
+{
+   return v < 0.0f ? -v : v;
+}
+
+/* 1 when |f| < 2^20, read from its bits: a finite number, far inside the
+ * range where fxstrip_area_ok's arithmetic can neither overflow nor make a
+ * NaN (window coordinates are a few thousand at most). An integer test,
+ * because the ICD is built with -ffast-math, under which a float comparison
+ * may assume that no NaN reaches it. */
+static __inline int
+fxstrip_inrange(float f)
+{
+   union { float f; unsigned u; } b;
+
+   b.f = f;
+   return (b.u & 0x7f800000u) < ((127u + 20u) << 23);
+}
+
+/* 1 when ya and yb are within FXSTRIP_YTIE - or either is not a number */
+static __inline int
+fxstrip_tie(float ya, float yb)
+{
+   const float d = ya - yb;
+   return !(d > FXSTRIP_YTIE || d < -FXSTRIP_YTIE);
+}
+
+/* 1 when two of triangle t's three vertices tie in y */
+static __inline int
+fxstrip_ytie(const float *xy, int stride, const unsigned *t)
+{
+   const float ya = fxstrip_v(xy, stride, t[0])[1];
+   const float yb = fxstrip_v(xy, stride, t[1])[1];
+   const float yc = fxstrip_v(xy, stride, t[2])[1];
+
+   return fxstrip_tie(ya, yb) || fxstrip_tie(yb, yc) || fxstrip_tie(yc, ya);
+}
+
+/* 1 when triangle t has three different indices, six coordinates
+ * fxstrip_inrange takes, and an area - Glide's dxAB * dyBC - dxBC * dyAB
+ * (gxdraw.c _grTriCull) - clearly away from zero: past
+ *    2e (|dxAB| + |dyAB| + |dxBC| + |dyBC|) + 8e^2       (e = FXSTRIP_SNAP)
+ * - what a snap of every coordinate by up to e, so of every difference by up
+ * to 2e, could change - plus FXSTRIP_AREA_REL of its two products (another
+ * evaluation order in single precision). */
+static __inline int
+fxstrip_area_ok(const float *xy, int stride, const unsigned *t)
+{
+   const float *a, *b, *c;
+   float dxAB, dxBC, dyAB, dyBC, p, q, area, tol;
+
+   if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0])
+      return 0;
+   a = fxstrip_v(xy, stride, t[0]);
+   b = fxstrip_v(xy, stride, t[1]);
+   c = fxstrip_v(xy, stride, t[2]);
+   if (!fxstrip_inrange(a[0]) || !fxstrip_inrange(a[1]) || !fxstrip_inrange(b[0])
+       || !fxstrip_inrange(b[1]) || !fxstrip_inrange(c[0]) || !fxstrip_inrange(c[1]))
+      return 0;
+   dxAB = a[0] - b[0];
+   dxBC = b[0] - c[0];
+   dyAB = a[1] - b[1];
+   dyBC = b[1] - c[1];
+   p = dxAB * dyBC;
+   q = dxBC * dyAB;
+   area = p - q;
+   tol = 2.0f * FXSTRIP_SNAP * (fxstrip_absf(dxAB) + fxstrip_absf(dyAB)
+                                + fxstrip_absf(dxBC) + fxstrip_absf(dyBC))
+       + 8.0f * FXSTRIP_SNAP * FXSTRIP_SNAP
+       + FXSTRIP_AREA_REL * (fxstrip_absf(p) + fxstrip_absf(q));
+   return area > tol || area < -tol;
+}
+
+/* Cut n triangles (tri: 3n indices) into runs, in order, by the exact rule: a
+ * run of at least FXSTRIP_EXACT_MIN consecutive triangles (p, a, b), (p, b, c),
+ * (p, c, d) ... - each the list's own triple, the ties and areas above
+ * refused - becomes a fan run of the run's length + 2 vertices
+ * (p, a, b, c, d ...); every other triangle goes into a list run of
+ * independent triangles (3 indices each), in order. xy / stride: the window
+ * coordinates the emit wrote (fxstrip_v). A run holds at most max_count
+ * vertices: a longer fan is cut and the next triangle begins a new one (a
+ * first triangle needs no tie test); a list run holds max_count / 3
+ * triangles. out receives the runs' indices back to back (at most 3n), runs
+ * the runs (at most n), *nout the indices written. A triangle that continues
+ * a fan by its indices but is refused ends that fan and begins the next run
+ * (as a first triangle it is sent as the list sends it); each refusal is
+ * counted in *ties (two of its vertices tie in y) or *areas (it, or the fan's
+ * first triangle, has a repeated index, a coordinate out of range or an area
+ * in doubt); either may be NULL. Returns the number of runs. */
+static __inline int
+fxstrip_build_exact(const unsigned *tri, int n, const float *xy, int stride,
+                    int max_count, unsigned *out, int *nout, fxstrip_run *runs,
+                    unsigned long *ties, unsigned long *areas)
+{
+   int t = 0, o = 0, nr = 0;
+
+   if (max_count > 0xffff)
+      max_count = 0xffff;
+   if (max_count < 3)
+      max_count = 3;
+   while (t < n) {
+      const unsigned *t0 = tri + 3 * t;
+      int len = 1, ok0 = -1;   /* ok0: t0's fxstrip_area_ok, once a fan is in view */
+
+      while (t + len < n && len + 2 < max_count) {
+         const unsigned *tk = t0 + 3 * len;
+         if (tk[0] != t0[0] || tk[1] != tk[-1])
+            break;   /* not this fan's next triangle in the list's own order */
+         if (ok0 < 0)
+            ok0 = fxstrip_area_ok(xy, stride, t0);
+         if (!ok0 || !fxstrip_area_ok(xy, stride, tk)) {
+            if (areas)
+               (*areas)++;
+            break;
+         }
+         if (fxstrip_ytie(xy, stride, tk)) {
+            if (ties)
+               (*ties)++;
+            break;
+         }
+         len++;
+      }
+      if (len >= FXSTRIP_EXACT_MIN) {
+         int i;
+         out[o++] = t0[0];
+         out[o++] = t0[1];
+         for (i = 0; i < len; i++)
+            out[o++] = t0[3 * i + 2];
+         runs[nr].strip = FXSTRIP_RUN_FAN;
+         runs[nr].count = (unsigned short) (len + 2);
+         nr++;
+         t += len;
+      } else {
+         if (!nr || runs[nr - 1].strip != FXSTRIP_RUN_LIST
+             || 3 * (runs[nr - 1].count + 1) > max_count) {
+            runs[nr].strip = FXSTRIP_RUN_LIST;
             runs[nr].count = 0;
             nr++;
          }

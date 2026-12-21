@@ -1231,6 +1231,12 @@ unsigned long fxcull_tris, fxcull_dropped;
  * to C:\retrogl.log at exit. */
 int fxstrip_min = 0, fxstrip_known = 1;
 unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
+/* [retro3dfx 0.1.105 candidate] fxstrip_select's answer (FXSTRIP_SEL_*): the
+ * exact rule by default (fxstrip_build_exact), 0.1.102's builder for an A/B;
+ * fxstrip_d3 = this process is DOOM 3's (fxsetup.c), where strips stay off.
+ * The fans sent and the fans the rule cut go to C:\retrogl.log at exit. */
+int fxstrip_sel = FXSTRIP_SEL_OFF, fxstrip_d3 = 0;
+unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas;
 /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): read once per
  * process (fxsetup.c fxDoom3ReadSwitches); tnl's counters go to the log at
  * context destruction (fxapi.c) */
@@ -1261,18 +1267,32 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
           * strips and lists, in its own order (fxstrip.h). This table is only
           * installed for smooth shading (fxDDChooseRenderState index 0), so a
           * strip's rotated triangles draw as the list's would; Glide culls a
-          * strip in the chip, with the ping-pong the GL strip rule needs */
+          * strip in the chip, with the ping-pong the GL strip rule needs.
+          * [0.1.105 candidate] by default the chunk is cut by the exact rule
+          * instead (fxstrip_build_exact: fans of the list's own triples, cut
+          * at a y tie or an area in doubt, judged on the window coordinates
+          * the emit wrote); RETROGL_STRIPS=2..64 is 0.1.102's builder */
          static unsigned sidx[FX_ELT_CHUNK];
          static fxstrip_run sruns[FX_ELT_CHUNK / 3];
          int nidx, nr, r, o = 0;
-         nr = fxstrip_build(elt + j, (int) (n / 3), fxstrip_min, FX_ELT_CHUNK,
-                            sidx, &nidx, sruns);
+         if (fxstrip_sel == FXSTRIP_SEL_EXACT)
+            nr = fxstrip_build_exact(elt + j, (int) (n / 3), &vertptr->x,
+                                     (int) (sizeof(GrVertex) / sizeof(float)),
+                                     FX_ELT_CHUNK, sidx, &nidx, sruns,
+                                     &fxstrip_xties, &fxstrip_xareas);
+         else
+            nr = fxstrip_build(elt + j, (int) (n / 3), fxstrip_min, FX_ELT_CHUNK,
+                               sidx, &nidx, sruns);
          for (r = 0; r < nr; r++) {
             const int c = sruns[r].strip ? sruns[r].count : 3 * sruns[r].count;
             int k;
             for (k = 0; k < c; k++)
                ptrs[k] = vertptr + sidx[o + k];
-            if (sruns[r].strip) {
+            if (sruns[r].strip == FXSTRIP_RUN_FAN) {
+               grDrawVertexArray(GR_TRIANGLE_FAN, c, ptrs);
+               fxstrip_fans++;
+               fxstrip_fanned += c - 2;
+            } else if (sruns[r].strip) {
                grDrawVertexArray(GR_TRIANGLE_STRIP, c, ptrs);
                fxstrip_strips++;
                fxstrip_stripped += c - 2;

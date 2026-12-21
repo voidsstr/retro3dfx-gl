@@ -493,8 +493,15 @@ fxDoom3ReadSwitches(void)
    /* [retro3dfx 0.1.101 candidate] fxtrilin.h: trilinear on a Voodoo 4/5 */
    fxtri_mode_cur = fxtri_mode(getenv("RETROGL_TRILINEAR"), &fxtri_known);
    /* [retro3dfx 0.1.102 candidate] fxstrip.h: an indexed GL_TRIANGLES list
-    * sent as Glide strips where it chains. Opt-in */
-   fxstrip_min = fxstrip_mode(getenv("RETROGL_STRIPS"), &fxstrip_known);
+    * sent as Glide strips where it chains. [0.1.105 candidate] fxstrip_select:
+    * unset is the EXACT rule (fxstrip_build_exact - fans of the list's own
+    * triples, no y tie), every value 0.1.102 read keeps its meaning (0 = the
+    * list path, 2..64 = 0.1.102's builder, for A/B); off in DOOM 3 - in
+    * RETROGL_EMULATE's scope (read above), where its DOT3 and cube draws are,
+    * or when the image is doom3*.exe */
+   fxstrip_d3 = fxem_scope || fxem_exe_d3;
+   fxstrip_sel = fxstrip_select(getenv("RETROGL_STRIPS"), fxstrip_d3,
+                                &fxstrip_min, &fxstrip_known);
    /* [retro3dfx 0.1.104] fxubcol.h: a GL_UNSIGNED_BYTE colour array goes into
     * the vertex as its own bytes. On by default (0.1.103's candidate opt-in) */
    fxubcol_on = fxubcol_mode(getenv("RETROGL_UBCOLOR"), &fxubcol_known);
