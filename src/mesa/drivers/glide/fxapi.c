@@ -109,9 +109,9 @@ cleangraphics(void)
    if (fxstrip_min)   /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
       rgl_log("strip totals: %lu of %lu listed triangles sent in %lu strip(s), %lu in %lu"
               " fan(s), the rest in %lu list call(s); the exact rule ended %lu fan(s) at a"
-              " y tie and %lu at an area in doubt", fxstrip_stripped, fxstrip_tris,
-              fxstrip_strips, fxstrip_fanned, fxstrip_fans, fxstrip_lists, fxstrip_xties,
-              fxstrip_xareas);
+              " y tie, %lu at an area in doubt and %lu at a triangle Glide culls",
+              fxstrip_stripped, fxstrip_tris, fxstrip_strips, fxstrip_fanned, fxstrip_fans,
+              fxstrip_lists, fxstrip_xties, fxstrip_xareas, fxstrip_xculls);
    if (fxMesaCurrentCtx) {
       glbTotNumCtx = 1;
       fxMesaDestroyContext(fxMesaCurrentCtx);   /* -> fxCloseHardware */
@@ -1008,8 +1008,8 @@ fxMesaCreateContext(GLuint win,
          : fxstrip_sel == FXSTRIP_SEL_EXACT
            ? "an indexed GL_TRIANGLES list goes to Glide as fans wherever its triangles"
              " in a row are a fan's own triples (pivot, the last one's third vertex, a"
-             " new one) with no y tie and no area in doubt - the order the setup sees is"
-             " the list's - the rest as lists"
+             " new one) with no y tie, no area in doubt and no triangle Glide culls - the"
+             " order the setup sees is the list's - the rest as lists"
          : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
            " triangles in a row chain, the rest as lists - 0.1.102's builder, NOT"
            " exact (for an A/B)");

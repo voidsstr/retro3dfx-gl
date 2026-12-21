@@ -229,7 +229,15 @@ fxstrip_build(const unsigned *tri, int n, int min_len, int max_count,
  *  - every triangle of the fan has three different indices and an area
  *    clearly away from zero (fxstrip_area_ok), so Glide's software cull of
  *    the list (gxdraw.c _grTriCullTest) and the chip's cull of the fan cannot
- *    decide it differently, whatever order or snap the chip computes it in.
+ *    decide it differently, whatever order or snap the chip computes it in;
+ *  - no triangle of the fan is one Glide drops under the cull mode it holds
+ *    (fxstrip_culled; fxtris.c passes fxMesa->cullMode). This one is for the
+ *    bytes, not the picture: Glide drops a list's back face in software
+ *    before it writes anything to the FIFO, while a fan's back face is sent
+ *    and culled by the chip - a back-facing fan would send vertices the list
+ *    path never sends. A third of Quake III's listed triangles are back faces
+ *    (1566 a frame of 4400: vcr-kmd/evidence/perf_1215/opt_round1,
+ *    gstats_q3.jsonl). Refusing one only sends it down the list path.
  * Everything else goes into list runs, exactly as 0.1.104 sends it.
  * ===================================================================== */
 
@@ -247,6 +255,13 @@ fxstrip_build(const unsigned *tri, int n, int min_len, int max_count,
 #define FXSTRIP_YTIE      0.125f          /* closer than this in y is a tie */
 #define FXSTRIP_SNAP      0.0625f         /* the setup's grid: 1/16 pixel (12.4 vertex registers) */
 #define FXSTRIP_AREA_REL  (1.0f / 65536.0f)   /* fxcull.h's margin: another evaluation order */
+
+/* the cull mode fxstrip_build_exact is told: Glide's GrCullMode_t values
+ * (glide.h, as fxcull.h's FXCULL_*), repeated so a host test can include this
+ * file alone */
+#define FXSTRIP_CULL_DISABLE  0   /* GR_CULL_DISABLE */
+#define FXSTRIP_CULL_NEGATIVE 1   /* GR_CULL_NEGATIVE: Glide drops a negative area */
+#define FXSTRIP_CULL_POSITIVE 2   /* GR_CULL_POSITIVE: Glide drops a positive area */
 
 /* RETROGL_STRIPS as the 0.1.105 candidate reads it -> FXSTRIP_SEL_*, and
  * *min_len (may be NULL) the shortest run its builder sends, 0 when off:
@@ -329,13 +344,14 @@ fxstrip_ytie(const float *xy, int stride, const unsigned *t)
    return fxstrip_tie(ya, yb) || fxstrip_tie(yb, yc) || fxstrip_tie(yc, ya);
 }
 
-/* 1 when triangle t has three different indices, six coordinates
- * fxstrip_inrange takes, and an area - Glide's dxAB * dyBC - dxBC * dyAB
- * (gxdraw.c _grTriCull) - clearly away from zero: past
+/* The sign of triangle t's area, 1 or -1, when t has three different indices,
+ * six coordinates fxstrip_inrange takes, and an area - Glide's
+ * dxAB * dyBC - dxBC * dyAB (gxdraw.c _grTriCull) - clearly away from zero:
+ * past
  *    2e (|dxAB| + |dyAB| + |dxBC| + |dyBC|) + 8e^2       (e = FXSTRIP_SNAP)
  * - what a snap of every coordinate by up to e, so of every difference by up
  * to 2e, could change - plus FXSTRIP_AREA_REL of its two products (another
- * evaluation order in single precision). */
+ * evaluation order in single precision). 0 when not. */
 static __inline int
 fxstrip_area_ok(const float *xy, int stride, const unsigned *t)
 {
@@ -361,7 +377,18 @@ fxstrip_area_ok(const float *xy, int stride, const unsigned *t)
                                 + fxstrip_absf(dxBC) + fxstrip_absf(dyBC))
        + 8.0f * FXSTRIP_SNAP * FXSTRIP_SNAP
        + FXSTRIP_AREA_REL * (fxstrip_absf(p) + fxstrip_absf(q));
-   return area > tol || area < -tol;
+   return area > tol ? 1 : area < -tol ? -1 : 0;
+}
+
+/* 1 when Glide, holding the cull mode `cull` (FXSTRIP_CULL_*), drops a
+ * triangle whose area has the sign s (fxstrip_area_ok's, 1 or -1):
+ * GR_CULL_NEGATIVE drops a negative area, GR_CULL_POSITIVE a positive one
+ * (gxdraw.c _grTriCull, the sign bit against cull_mode << 31; fxcull.h
+ * fxcull_drop) */
+static __inline int
+fxstrip_culled(int s, int cull)
+{
+   return (cull == FXSTRIP_CULL_NEGATIVE && s < 0) || (cull == FXSTRIP_CULL_POSITIVE && s > 0);
 }
 
 /* Cut n triangles (tri: 3n indices) into runs, in order, by the exact rule: a
@@ -374,16 +401,21 @@ fxstrip_area_ok(const float *xy, int stride, const unsigned *t)
  * vertices: a longer fan is cut and the next triangle begins a new one (a
  * first triangle needs no tie test); a list run holds max_count / 3
  * triangles. out receives the runs' indices back to back (at most 3n), runs
- * the runs (at most n), *nout the indices written. A triangle that continues
- * a fan by its indices but is refused ends that fan and begins the next run
- * (as a first triangle it is sent as the list sends it); each refusal is
- * counted in *ties (two of its vertices tie in y) or *areas (it, or the fan's
- * first triangle, has a repeated index, a coordinate out of range or an area
- * in doubt); either may be NULL. Returns the number of runs. */
+ * the runs (at most n), *nout the indices written. cull: the GrCullMode_t
+ * Glide holds for these triangles (FXSTRIP_CULL_*); a triangle it drops never
+ * enters a fan (in a list run Glide drops it before the FIFO, in a fan its
+ * vertex would be sent). A triangle that continues a fan by its indices but
+ * is refused ends that fan and begins the next run (as a first triangle it is
+ * sent as the list sends it); each refusal is counted in *ties (two of its
+ * vertices tie in y), *areas (it, or the fan's first triangle, has a repeated
+ * index, a coordinate out of range or an area in doubt) or *culls (it, or the
+ * fan's first triangle, is one Glide drops); any may be NULL. Returns the
+ * number of runs. */
 static __inline int
 fxstrip_build_exact(const unsigned *tri, int n, const float *xy, int stride,
-                    int max_count, unsigned *out, int *nout, fxstrip_run *runs,
-                    unsigned long *ties, unsigned long *areas)
+                    int cull, int max_count, unsigned *out, int *nout,
+                    fxstrip_run *runs, unsigned long *ties, unsigned long *areas,
+                    unsigned long *culls)
 {
    int t = 0, o = 0, nr = 0;
 
@@ -393,18 +425,25 @@ fxstrip_build_exact(const unsigned *tri, int n, const float *xy, int stride,
       max_count = 3;
    while (t < n) {
       const unsigned *t0 = tri + 3 * t;
-      int len = 1, ok0 = -1;   /* ok0: t0's fxstrip_area_ok, once a fan is in view */
+      int len = 1, s0 = 2;   /* s0: t0's fxstrip_area_ok, once a fan is in view (2: not yet) */
 
       while (t + len < n && len + 2 < max_count) {
          const unsigned *tk = t0 + 3 * len;
+         int sk;
          if (tk[0] != t0[0] || tk[1] != tk[-1])
             break;   /* not this fan's next triangle in the list's own order */
-         if (ok0 < 0)
-            ok0 = fxstrip_area_ok(xy, stride, t0);
-         if (!ok0 || !fxstrip_area_ok(xy, stride, tk)) {
+         if (s0 == 2)
+            s0 = fxstrip_area_ok(xy, stride, t0);
+         sk = s0 ? fxstrip_area_ok(xy, stride, tk) : 0;
+         if (!sk) {
             if (areas)
                (*areas)++;
             break;
+         }
+         if (fxstrip_culled(s0, cull) || fxstrip_culled(sk, cull)) {
+            if (culls)
+               (*culls)++;
+            break;   /* Glide drops it: in a list run it costs no bytes */
          }
          if (fxstrip_ytie(xy, stride, tk)) {
             if (ties)

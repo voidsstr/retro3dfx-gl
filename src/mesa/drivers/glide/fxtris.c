@@ -1236,7 +1236,7 @@ unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lists;
  * fxstrip_d3 = this process is DOOM 3's (fxsetup.c), where strips stay off.
  * The fans sent and the fans the rule cut go to C:\retrogl.log at exit. */
 int fxstrip_sel = FXSTRIP_SEL_OFF, fxstrip_d3 = 0;
-unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas;
+unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas, fxstrip_xculls;
 /* [retro3dfx 0.1.103 candidate] RETROGL_UBCOLOR (fxubcol.h): read once per
  * process (fxsetup.c fxDoom3ReadSwitches); tnl's counters go to the log at
  * context destruction (fxapi.c) */
@@ -1271,15 +1271,19 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
           * [0.1.105 candidate] by default the chunk is cut by the exact rule
           * instead (fxstrip_build_exact: fans of the list's own triples, cut
           * at a y tie or an area in doubt, judged on the window coordinates
-          * the emit wrote); RETROGL_STRIPS=2..64 is 0.1.102's builder */
+          * the emit wrote, and never through a triangle Glide drops under
+          * fxMesa->cullMode - the mode fxRenderPrimitive above has just set:
+          * Glide drops a list's back face before the FIFO, a fan's would be
+          * sent); RETROGL_STRIPS=2..64 is 0.1.102's builder */
          static unsigned sidx[FX_ELT_CHUNK];
          static fxstrip_run sruns[FX_ELT_CHUNK / 3];
          int nidx, nr, r, o = 0;
          if (fxstrip_sel == FXSTRIP_SEL_EXACT)
             nr = fxstrip_build_exact(elt + j, (int) (n / 3), &vertptr->x,
                                      (int) (sizeof(GrVertex) / sizeof(float)),
-                                     FX_ELT_CHUNK, sidx, &nidx, sruns,
-                                     &fxstrip_xties, &fxstrip_xareas);
+                                     (int) fxMesa->cullMode, FX_ELT_CHUNK, sidx,
+                                     &nidx, sruns, &fxstrip_xties, &fxstrip_xareas,
+                                     &fxstrip_xculls);
          else
             nr = fxstrip_build(elt + j, (int) (n / 3), fxstrip_min, FX_ELT_CHUNK,
                                sidx, &nidx, sruns);

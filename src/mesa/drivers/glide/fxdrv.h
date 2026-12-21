@@ -1048,7 +1048,7 @@ extern unsigned long fxstrip_tris, fxstrip_stripped, fxstrip_strips, fxstrip_lis
  * fxstrip_build_exact): the selection (FXSTRIP_SEL_*), whether this process
  * is DOOM 3's (strips off), the fans sent and the fans the rule cut */
 extern int fxstrip_sel, fxstrip_d3;
-extern unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas;
+extern unsigned long fxstrip_fans, fxstrip_fanned, fxstrip_xties, fxstrip_xareas, fxstrip_xculls;
 #ifndef FXTRI_NEAREST
 #define FXTRI_NEAREST 0
 #define FXTRI_DITHER  1
