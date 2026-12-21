@@ -233,11 +233,15 @@ fxstrip_build(const unsigned *tri, int n, int min_len, int max_count,
  *  - no triangle of the fan is one Glide drops under the cull mode it holds
  *    (fxstrip_culled; fxtris.c passes fxMesa->cullMode). This one is for the
  *    bytes, not the picture: Glide drops a list's back face in software
- *    before it writes anything to the FIFO, while a fan's back face is sent
- *    and culled by the chip - a back-facing fan would send vertices the list
- *    path never sends. A third of Quake III's listed triangles are back faces
- *    (1566 a frame of 4400: vcr-kmd/evidence/perf_1215/opt_round1,
- *    gstats_q3.jsonl). Refusing one only sends it down the list path.
+ *    before it writes anything to the FIFO (gxdraw.c _grTriCull, and the x86
+ *    setup's own test in xdraw2.inc), while a fan's back face is sent and
+ *    culled by the chip - a back-facing fan would send vertices the list
+ *    path never sends. In a Quake III run Glide culled 1566 back faces a
+ *    frame in software, a third of the 4730 triangles it took as lists and
+ *    single triangles (vcr-kmd/evidence/perf_1215/opt_round1/gstats_q3.jsonl).
+ *    A refusal is never a drop: the triangle goes down the list path, where
+ *    Glide culls it by the mode it really holds, so a stale copy of the mode
+ *    can cost bytes, never a pixel.
  * Everything else goes into list runs, exactly as 0.1.104 sends it.
  * ===================================================================== */
 
