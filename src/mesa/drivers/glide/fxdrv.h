@@ -1010,6 +1010,11 @@ extern int fxd3p_mode_cur, fxd3p_known;
 extern unsigned long fxd3p_gen;
 extern unsigned long fxd3p_kept, fxd3p_built, fxd3p_same, fxd3p_decodes, fxd3p_flats;
 extern unsigned long fxd3p_flatkept, fxd3p_constL;
+/* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE (fxd3psse.h, read with the
+ * others): the switch as written (FXDM_*), CPUID's SSE + MMX, and both = the
+ * palettes are built by fxd3psse.h; fxd3s_built counts those palettes */
+extern int fxd3s_on, fxd3s_known, fxd3s_cfg, fxd3s_cpu;
+extern unsigned long fxd3s_built;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);
 extern void fxd3PaletteForDraw(GLcontext *ctx);
