@@ -997,9 +997,9 @@ fxMesaCreateContext(GLuint win,
                        " RETROGL_CULL is on (the two do not combine)"
          : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
            " triangles in a row chain, the rest as lists");
- /* [retro3dfx 0.1.103 candidate] fxubcol.h */
+ /* [retro3dfx 0.1.104] fxubcol.h, on by default */
  rgl_log("ubcolor: RETROGL_UBCOLOR=%d%s (fxubcol.h) - %s", fxubcol_on,
-         fxubcol_known ? "" : " [unknown value: 0 applies]",
+         fxubcol_known ? "" : " [unknown value: 1 applies]",
          fxubcol_on ? "a GL_UNSIGNED_BYTE colour array goes into the vertex as its own bytes"
                       " when only the emit reads it (floats made otherwise)"
                     : "every colour array is converted to floats and packed back");

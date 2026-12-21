@@ -495,8 +495,8 @@ fxDoom3ReadSwitches(void)
    /* [retro3dfx 0.1.102 candidate] fxstrip.h: an indexed GL_TRIANGLES list
     * sent as Glide strips where it chains. Opt-in */
    fxstrip_min = fxstrip_mode(getenv("RETROGL_STRIPS"), &fxstrip_known);
-   /* [retro3dfx 0.1.103 candidate] fxubcol.h: a GL_UNSIGNED_BYTE colour array
-    * goes into the vertex as its own bytes. Opt-in */
+   /* [retro3dfx 0.1.104] fxubcol.h: a GL_UNSIGNED_BYTE colour array goes into
+    * the vertex as its own bytes. On by default (0.1.103's candidate opt-in) */
    fxubcol_on = fxubcol_mode(getenv("RETROGL_UBCOLOR"), &fxubcol_known);
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
