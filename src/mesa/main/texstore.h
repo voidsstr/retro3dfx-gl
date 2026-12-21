@@ -51,6 +51,10 @@
 	const struct gl_pixelstore_attrib *srcPacking
 
 
+/* [retro3dfx 0.1.105 candidate] RETROGL_TEXROUND (texround16.h), set by the
+ * glide driver; GL_FALSE = Mesa's truncating 16-bit packers */
+extern GLboolean _mesa_texstore_round16;
+
 extern GLboolean _mesa_texstore_rgba(STORE_PARAMS);
 extern GLboolean _mesa_texstore_color_index(STORE_PARAMS);
 extern GLboolean _mesa_texstore_depth_component16(STORE_PARAMS);

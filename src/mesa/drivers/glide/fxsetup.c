@@ -462,6 +462,9 @@ unsigned long fxcb_soft;     /* combine states sent to software: ADD_SIGNED of t
  * and sent; fxd3p_gen counts source-palette changes (fxddtex.c, fxapi.c bump
  * it) for the decoded-normal cache; the counters are for the totals line */
 int fxd3p_mode_cur = -1, fxd3p_known = 1;
+/* [retro3dfx 0.1.105 candidate] RETROGL_TEXROUND (main/texround16.h): the
+ * switch itself is Mesa core's _mesa_texstore_round16 (main/texstore.c) */
+int fxtexrnd_known = 1;
 unsigned long fxd3p_gen = 1;
 unsigned long fxd3p_kept;    /* palette requests the table already held by key: nothing built */
 unsigned long fxd3p_built;   /* palettes built */
@@ -498,6 +501,11 @@ fxDoom3ReadSwitches(void)
    /* [retro3dfx 0.1.104] fxubcol.h: a GL_UNSIGNED_BYTE colour array goes into
     * the vertex as its own bytes. On by default (0.1.103's candidate opt-in) */
    fxubcol_on = fxubcol_mode(getenv("RETROGL_UBCOLOR"), &fxubcol_known);
+   /* [retro3dfx 0.1.105 candidate] main/texround16.h: a 16-bit texel is
+    * stored as the code nearest its source under the TMU's MSB replication.
+    * On unless 0 or an off word (0.1.104's truncation); an unknown value is on */
+   _mesa_texstore_round16 =
+      fxdm_onoff(getenv("RETROGL_TEXROUND"), &fxtexrnd_known) == FXDM_ON ? GL_TRUE : GL_FALSE;
    /* [retro3dfx 0.1.99] the default "doom3" is face inside RETROGL_EMULATE's
     * scope (read above), skip outside it (fxdoom3.h fxcm_active) */
    fxcm_cfg = fxcm_mode(getenv("RETROGL_CUBEMAP"), &fxcm_known);
