@@ -159,7 +159,8 @@ fxnv_set_in(struct fxnv_input *i, unsigned int input, unsigned int mapping, unsi
  * the portion's own component; outputs DISCARD, DISCARD, sum to SPARE0, no
  * scale, no bias, no dot, no mux. Final: A = FOG alpha, B = SPARE0 +
  * SECONDARY, C = FOG RGB, D = E = F = ZERO, G = SPARE0 alpha; one general
- * combiner, no colour-sum clamp, constants 0, disabled. */
+ * combiner, constants 0, disabled, and the colour-sum clamp ON - the spec's
+ * New State table gives COLOR_SUM_CLAMP_NV the initial value True. */
 static __inline void
 fxnv_init(struct fxnv_state *s)
 {
@@ -167,7 +168,7 @@ fxnv_init(struct fxnv_state *s)
    int st, po, k;
 
    s->enabled = 0u;
-   s->colorSumClamp = 0u;
+   s->colorSumClamp = 1u;
    s->numGeneral = 1;
    for (k = 0; k < 4; k++) {
       s->c0[k] = 0.0f;
