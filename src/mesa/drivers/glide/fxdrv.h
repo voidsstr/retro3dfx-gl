@@ -974,6 +974,15 @@ extern int TDFX_DEBUG;
  * fxd3_state_served, the auditfix group). Its own code: the auditfix and
  * cube tracks both took 4, and a shared code counted one reason as the other */
 #define FXD3_WHY_D3_UNSERVED 7
+/* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners, S1 (fxnv10.h
+ * fxnv_s1_fallback; no classifier yet): a draw under combiners that writes no
+ * R, G or B is drawn untextured with source alpha 0 (FXD3S_NV_ZERO); one that
+ * writes them is dropped - FXD3_WHY_NV_UNKNOWN when the combiner block of
+ * fx_check_IsInHardware decided it, FXD3_WHY_NV_SOFT when it would otherwise
+ * have gone to software (fxCheckIsInHardware: swrast has no combiners) */
+#define FXD3S_NV_ZERO 5
+#define FXD3_WHY_NV_UNKNOWN 8
+#define FXD3_WHY_NV_SOFT    9
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
 #define FX_CUBE_BIT 0x20
 /* [retro3dfx 0.1.100] render_index bit of a vertex-mode DOT3 draw whose
@@ -1018,6 +1027,15 @@ extern int fxd3s_on, fxd3s_known, fxd3s_cfg, fxd3s_cpu;
 extern unsigned long fxd3s_built;
 extern void fxDoom3ReadSwitches(void);
 extern const char *fxwgl_exe_path(void);
+/* [retro3dfx 0.1.107-nv10 candidate] RETROGL_NV10 (fxnv10.h, read with the
+ * others): the mode (FXNV_*), whether the variable held a known word, and
+ * whether GL_NV_register_combiners was advertised in a context of this
+ * process (fxdd.c fxDDInitExtensions); the S1 counters for the totals line:
+ * states drawn with source alpha 0, draws dropped (they write R, G or B), and
+ * software-fallback bits converted (and of those, the draws dropped) */
+#include "fxnv10.h"
+extern int fxnv10_mode_cur, fxnv10_known, fxnv10_adv;
+extern unsigned long fxnv_zero, fxnv_unknown, fxnv_soft, fxnv_softdrop;
 extern void fxd3PaletteForDraw(GLcontext *ctx);
 extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
 extern void fxs2Begin(GLcontext *ctx);

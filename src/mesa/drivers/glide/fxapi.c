@@ -1115,6 +1115,33 @@ fxMesaCreateContext(GLuint win,
   * (fxrlog.h rgl_log_list): 0.1.93 joined it into a 1 KB buffer and stopped
   * at the first marker that did not fit - 7 of 38 never reached the log
   * (RETROGL_AA_LOD_BIAS -1.0 on, every RETROGL_TNL_COMPACT marker), unsaid */
+ /* [retro3dfx 0.1.107-nv10 candidate] fxnv10.h RETROGL_NV10: the mode, this
+  * process's image and what the switch does in this context (the extension
+  * itself is turned on in fxdd.c fxDDInitExtensions from the same facts) */
+ {
+    const int nv_cube = fxem_scope && fxcm_mode_cur != FXCM_OFF;
+    const int nv_dot3 = fxem_scope && fxd3_mode_cur != FXD3_OFF && fxMesa->HaveCmbExt;
+    rgl_log("nv10: mode %s%s, scope %s (%s RETROGL_EMULATE's scope) - %s (fxnv10.h)",
+            fxnv10_mode_name(fxnv10_mode_cur),
+            fxnv10_known ? "" : " [unknown value: 0 applies]",
+            fxnv10_exe_name(fxwgl_exe_path()),
+            fxem_scope ? "in" : "not in",
+            !fxnv10_installs(fxnv10_mode_cur)
+            ? "GL_NV_register_combiners not advertised, none of its entry points installed"
+              " (0.1.105)"
+            : fxnv10_advertise(fxnv10_mode_cur, fxem_scope, nv_cube, nv_dot3)
+            ? "GL_NV_register_combiners ADVERTISED. S1, no classifier yet: a draw under"
+              " combiners that writes R, G or B is dropped, any other is drawn untextured with"
+              " source alpha 0"
+            : !fxem_scope
+            ? "GL_NV_register_combiners not advertised (out of scope); its entry points raise"
+              " GL_INVALID_OPERATION"
+            : !nv_cube
+            ? "GL_NV_register_combiners not advertised (cube maps are not: RETROGL_CUBEMAP=0);"
+              " its entry points raise GL_INVALID_OPERATION"
+            : "GL_NV_register_combiners not advertised (DOT3 is not: RETROGL_DOT3=0, or no"
+              " combine extension on this board); its entry points raise GL_INVALID_OPERATION");
+ }
  rgl_log_list("caps: ", rgl_caps);
  /* [retro3dfx 0.1.90] RETROGL_COLOR16 (fxcolor16.h): read here if no 24/32-bit
   * request reached wglChoosePixelFormat first. On, say what it did in this
@@ -1601,6 +1628,16 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxcm_faces, fxcm_big, fxcm_nulls, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
               fxcm_freed, fxcm_skipped, fxd3_resetups,
               fxs2_draws, fxs2_prims, fxs2_soft, fxzb_states, fxzb_inexact);
+   /* [retro3dfx 0.1.107-nv10 candidate] fxnv10.h: only where the extension
+    * was advertised. S1 has no classifier: every draw under combiners took the
+    * defined fallback; soft must read 0 in DOOM 3 */
+   if (fxnv10_adv)
+      rgl_log("nv10 totals: RETROGL_NV10=%s (S1, no classifier) - unknown: %lu combiner "
+              "state(s) drawn with source alpha 0, %lu draw(s) dropped (they write R, G or B); "
+              "soft %lu (software-fallback bits under combiners, converted, never taken; %lu "
+              "of those draws dropped)",
+              fxnv10_mode_name(fxnv10_mode_cur), fxnv_zero, fxnv_unknown, fxnv_soft,
+              fxnv_softdrop);
    /* [retro3dfx 0.1.94] fxdoom3.h fxcb_sub_addsigned */
    if (fxcb_soft)
       rgl_log("combine totals: %lu texture-combine state(s) sent to software: GL_ADD_SIGNED "

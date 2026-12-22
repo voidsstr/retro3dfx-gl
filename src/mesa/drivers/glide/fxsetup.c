@@ -481,6 +481,14 @@ static fxd3p_cache_t fxd3p_cache;
 int fxd3s_on = 0, fxd3s_known = 1, fxd3s_cfg = -1, fxd3s_cpu = 0;
 unsigned long fxd3s_built;  /* palettes built by fxd3psse.h's SSE builders */
 static fxd3s_cache_t fxd3s_cache;
+/* [retro3dfx 0.1.107-nv10 candidate] RETROGL_NV10 (fxnv10.h): the mode, the
+ * variable held a known word, the extension was advertised in a context of
+ * this process (fxdd.c fxDDInitExtensions); S1's counters (fxdrv.h) */
+int fxnv10_mode_cur = FXNV_OFF, fxnv10_known = 1, fxnv10_adv = 0;
+unsigned long fxnv_zero;     /* combiner states drawn with source alpha 0 (per validation) */
+unsigned long fxnv_unknown;  /* combiner draws dropped: they write R, G or B */
+unsigned long fxnv_soft;     /* software-fallback bits under combiners, converted */
+unsigned long fxnv_softdrop; /* of those, draws dropped (they write R, G or B) */
 
 void
 fxDoom3ReadSwitches(void)
@@ -552,6 +560,10 @@ fxDoom3ReadSwitches(void)
     * buffer */
    fxvbo_cfg = tnlv_vbo_mode(getenv("RETROGL_VBO"), &fxvbo_known);
    fxvbo_offered = tnlv_vbo_advertised(fxvbo_cfg, fxem_scope);
+   /* [retro3dfx 0.1.107-nv10 candidate] fxnv10.h: GL_NV_register_combiners
+    * for DOOM 3's NV10 back end. Opt-in: unset, 0, off or an unknown value
+    * installs nothing (fxdd.c fxDDInitExtensions) - the ICD is 0.1.105's */
+   fxnv10_mode_cur = fxnv10_mode(getenv("RETROGL_NV10"), &fxnv10_known);
 }
 int fxtnlc_known = 1;
 int fxtnlc2_known = 1;  /* [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2 held a known word */

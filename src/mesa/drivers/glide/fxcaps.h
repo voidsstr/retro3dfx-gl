@@ -122,6 +122,15 @@ static const char *const rgl_caps[] = {
    "RETROGL_CAP:RETROGL_COMPACT2=0",
    "RETROGL_CAP:RETROGL_COMPACT2=1",
    "RETROGL_DEFAULT:RETROGL_COMPACT2=1",
+   /* fxnv10.h RETROGL_NV10 (0.1.107-nv10 candidate, opt-in):
+    * GL_NV_register_combiners for DOOM 3's NV10 back end, advertised only in
+    * RETROGL_EMULATE's scope with cube maps and DOT3; 1 and on are flat */
+   "RETROGL_CAP:RETROGL_NV10=0",
+   "RETROGL_CAP:RETROGL_NV10=flat",
+   "RETROGL_CAP:RETROGL_NV10=ratio",
+   "RETROGL_CAP:RETROGL_NV10=fold",
+   "RETROGL_CAP:RETROGL_NV10=nospec",
+   "RETROGL_DEFAULT:RETROGL_NV10=0",
    0
 };
 

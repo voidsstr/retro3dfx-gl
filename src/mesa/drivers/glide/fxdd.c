@@ -48,6 +48,7 @@
 #include "enums.h"
 #include "extensions.h"
 #include "macros.h"
+#include "nvcombine.h"   /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners */
 #include "texstore.h"
 #include "teximage.h"
 #include "swrast/swrast.h"
@@ -2108,6 +2109,21 @@ fxDDInitExtensions(GLcontext * ctx)
       }
       if (fxs2_mode_cur == FXDM_ON && fxMesa->haveHwStencil)
          _mesa_enable_extension(ctx, "GL_EXT_stencil_two_side");
+   }
+   /* [retro3dfx 0.1.107-nv10 candidate] RETROGL_NV10 (fxnv10.h): a mode named
+    * installs the 13 GL_NV_register_combiners entry points in this context
+    * (main/nvcombine.c), and the extension is advertised only in
+    * RETROGL_EMULATE's scope with cube maps and DOT3 advertised (above). Not
+    * advertised, every entry point raises GL_INVALID_OPERATION. Unset, off or
+    * unknown: nothing here runs, and the dispatch keeps 0.1.105's no-ops. */
+   if (fxnv10_installs(fxnv10_mode_cur)) {
+      _mesa_nvcombine_install(ctx);
+      if (fxnv10_advertise(fxnv10_mode_cur, fxem_scope,
+                           ctx->Extensions.ARB_texture_cube_map,
+                           ctx->Extensions.ARB_texture_env_dot3)) {
+         _mesa_enable_extension(ctx, "GL_NV_register_combiners");
+         fxnv10_adv = 1;
+      }
    }
 }
 

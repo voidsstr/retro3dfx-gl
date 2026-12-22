@@ -708,6 +708,19 @@ fxnv10_mode_name(int mode)
    }
 }
 
+/* the image's file name in its path (after the last \, / or :), for the log */
+static __inline const char *
+fxnv10_exe_name(const char *path)
+{
+   const char *b = path, *p;
+   if (!path)
+      return "";
+   for (p = path; *p; p++)
+      if (*p == '\\' || *p == '/' || *p == ':')
+         b = p + 1;
+   return b;
+}
+
 /* the entry points are installed (main/nvcombine.c) when the switch names a
  * mode - in scope or not; unset, off or unknown leaves 0.1.105's no-op slots */
 static __inline int
