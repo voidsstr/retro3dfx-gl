@@ -1038,6 +1038,8 @@ extern void fxcfRenderFinish(GLcontext *ctx);
 extern int fxls_mode_cur, fxls_known, fxd3_vterms_norm;
 /* [retro3dfx 0.1.101 candidate] RETROGL_CULL (fxcull.h, fxtris.c) */
 extern int fxcull_on, fxcull_known;
+extern int fxtexrnd_known;   /* [retro3dfx 0.1.105 candidate] main/texround16.h */
+extern GLboolean _mesa_texstore_round16;   /* main/texstore.c; also in texstore.h */
 extern int fxubcol_on, fxubcol_known;   /* [retro3dfx 0.1.103 candidate] fxubcol.h */
 extern unsigned long fxcull_tris, fxcull_dropped;
 extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */

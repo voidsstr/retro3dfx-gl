@@ -997,6 +997,12 @@ fxMesaCreateContext(GLuint win,
                        " RETROGL_CULL is on (the two do not combine)"
          : "an indexed GL_TRIANGLES list goes to Glide as strips wherever this many"
            " triangles in a row chain, the rest as lists");
+ /* [retro3dfx 0.1.105 candidate] main/texround16.h */
+ rgl_log("texround: RETROGL_TEXROUND=%d%s (texround16.h) - %s", _mesa_texstore_round16 ? 1 : 0,
+         fxtexrnd_known ? "" : " [unknown value: 1 applies]",
+         _mesa_texstore_round16 ? "a 16-bit texel is stored as the code nearest its source"
+                                  " under the TMU's MSB replication"
+                                : "a 16-bit texel keeps its source's top bits (truncated)");
  /* [retro3dfx 0.1.104] fxubcol.h, on by default */
  rgl_log("ubcolor: RETROGL_UBCOLOR=%d%s (fxubcol.h) - %s", fxubcol_on,
          fxubcol_known ? "" : " [unknown value: 1 applies]",

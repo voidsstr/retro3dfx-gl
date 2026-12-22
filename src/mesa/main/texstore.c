@@ -63,6 +63,40 @@
 #include "texformat.h"
 #include "teximage.h"
 #include "texstore.h"
+#include "texround16.h"  /* [retro3dfx 0.1.105 candidate] RETROGL_TEXROUND */
+
+
+/* [retro3dfx 0.1.105 candidate] RETROGL_TEXROUND (texround16.h): a 16-bit
+ * texel is stored as the code whose MSB-replicated expansion is nearest the
+ * source. Set by the glide driver (fxsetup.c fxDoom3ReadSwitches) before any
+ * texture is stored; GL_FALSE is Mesa's truncating packers, as 0.1.104. */
+GLboolean _mesa_texstore_round16 = GL_FALSE;
+static GLubyte texround_lut4[256], texround_lut5[256], texround_lut6[256];
+static GLboolean texround_ready = GL_FALSE;
+
+static void
+texround_init(void)
+{
+   if (!texround_ready) {
+      texround16_fill(texround_lut4, 4);
+      texround16_fill(texround_lut5, 5);
+      texround16_fill(texround_lut6, 6);
+      texround_ready = GL_TRUE;
+   }
+}
+
+/* The rounding counterparts of PACK_COLOR_565 / _4444 / _1555, argument for
+ * argument as this file calls those (an 8-bit value per channel). ARGB1555's
+ * alpha bit keeps Mesa's any-alpha-is-opaque rule (texround16.h). */
+#define RND_565( R, G, B )						\
+   ((GLushort) ((texround_lut5[R] << 11) | (texround_lut6[G] << 5) |	\
+                texround_lut5[B]))
+#define RND_4444( A, R, G, B )						\
+   ((GLushort) ((texround_lut4[A] << 12) | (texround_lut4[R] << 8) |	\
+                (texround_lut4[G] << 4) | texround_lut4[B]))
+#define RND_1555( A, R, G, B )						\
+   ((GLushort) (((A) ? 0x8000 : 0) | (texround_lut5[R] << 10) |	\
+                (texround_lut5[G] << 5) | texround_lut5[B]))
 
 
 static const GLint ZERO = 1000, ONE = 1001;
@@ -794,6 +828,8 @@ _mesa_texstore_depth_component16(STORE_PARAMS)
 GLboolean
 _mesa_texstore_rgb565(STORE_PARAMS)
 {
+   if (_mesa_texstore_round16)
+      texround_init();   /* [retro3dfx 0.1.105 candidate] */
    ASSERT(dstFormat == &_mesa_texformat_rgb565 ||
           dstFormat == &_mesa_texformat_rgb565_rev);
    ASSERT(dstFormat->TexelBytes == 2);
@@ -831,7 +867,13 @@ _mesa_texstore_rgb565(STORE_PARAMS)
          const GLubyte *srcUB = (const GLubyte *) src;
          GLushort *dstUS = (GLushort *) dst;
          /* check for byteswapped format */
-         if (dstFormat == &_mesa_texformat_rgb565) {
+         if (dstFormat == &_mesa_texformat_rgb565 && _mesa_texstore_round16) {
+            for (col = 0; col < srcWidth; col++) {
+               dstUS[col] = RND_565( srcUB[0], srcUB[1], srcUB[2] );
+               srcUB += 3;
+            }
+         }
+         else if (dstFormat == &_mesa_texformat_rgb565) {
             for (col = 0; col < srcWidth; col++) {
                dstUS[col] = PACK_COLOR_565( srcUB[0], srcUB[1], srcUB[2] );
                srcUB += 3;
@@ -869,7 +911,15 @@ _mesa_texstore_rgb565(STORE_PARAMS)
          for (row = 0; row < srcHeight; row++) {
             GLushort *dstUS = (GLushort *) dstRow;
             /* check for byteswapped format */
-            if (dstFormat == &_mesa_texformat_rgb565) {
+            if (dstFormat == &_mesa_texformat_rgb565 && _mesa_texstore_round16) {
+               for (col = 0; col < srcWidth; col++) {
+                  dstUS[col] = RND_565( CHAN_TO_UBYTE(src[RCOMP]),
+                                        CHAN_TO_UBYTE(src[GCOMP]),
+                                        CHAN_TO_UBYTE(src[BCOMP]) );
+                  src += 3;
+               }
+            }
+            else if (dstFormat == &_mesa_texformat_rgb565) {
                for (col = 0; col < srcWidth; col++) {
                   dstUS[col] = PACK_COLOR_565( CHAN_TO_UBYTE(src[RCOMP]),
                                                CHAN_TO_UBYTE(src[GCOMP]),
@@ -1240,6 +1290,8 @@ _mesa_texstore_bgr888(STORE_PARAMS)
 GLboolean
 _mesa_texstore_argb4444(STORE_PARAMS)
 {
+   if (_mesa_texstore_round16)
+      texround_init();   /* [retro3dfx 0.1.105 candidate] */
    ASSERT(dstFormat == &_mesa_texformat_argb4444 ||
           dstFormat == &_mesa_texformat_argb4444_rev);
    ASSERT(dstFormat->TexelBytes == 2);
@@ -1277,7 +1329,16 @@ _mesa_texstore_argb4444(STORE_PARAMS)
          GLubyte *dstRow = dstImage;
          for (row = 0; row < srcHeight; row++) {
             GLushort *dstUS = (GLushort *) dstRow;
-            if (dstFormat == &_mesa_texformat_argb4444) {
+            if (dstFormat == &_mesa_texformat_argb4444 && _mesa_texstore_round16) {
+               for (col = 0; col < srcWidth; col++) {
+                  dstUS[col] = RND_4444( CHAN_TO_UBYTE(src[ACOMP]),
+                                         CHAN_TO_UBYTE(src[RCOMP]),
+                                         CHAN_TO_UBYTE(src[GCOMP]),
+                                         CHAN_TO_UBYTE(src[BCOMP]) );
+                  src += 4;
+               }
+            }
+            else if (dstFormat == &_mesa_texformat_argb4444) {
                for (col = 0; col < srcWidth; col++) {
                   dstUS[col] = PACK_COLOR_4444( CHAN_TO_UBYTE(src[ACOMP]),
                                                 CHAN_TO_UBYTE(src[RCOMP]),
@@ -1309,6 +1370,8 @@ _mesa_texstore_argb4444(STORE_PARAMS)
 GLboolean
 _mesa_texstore_argb1555(STORE_PARAMS)
 {
+   if (_mesa_texstore_round16)
+      texround_init();   /* [retro3dfx 0.1.105 candidate] */
    ASSERT(dstFormat == &_mesa_texformat_argb1555 ||
           dstFormat == &_mesa_texformat_argb1555_rev);
    ASSERT(dstFormat->TexelBytes == 2);
@@ -1346,7 +1409,16 @@ _mesa_texstore_argb1555(STORE_PARAMS)
          GLubyte *dstRow = dstImage;
          for (row = 0; row < srcHeight; row++) {
             GLushort *dstUS = (GLushort *) dstRow;
-            if (dstFormat == &_mesa_texformat_argb1555) {
+            if (dstFormat == &_mesa_texformat_argb1555 && _mesa_texstore_round16) {
+               for (col = 0; col < srcWidth; col++) {
+                  dstUS[col] = RND_1555( CHAN_TO_UBYTE(src[ACOMP]),
+                                         CHAN_TO_UBYTE(src[RCOMP]),
+                                         CHAN_TO_UBYTE(src[GCOMP]),
+                                         CHAN_TO_UBYTE(src[BCOMP]) );
+                  src += 4;
+               }
+            }
+            else if (dstFormat == &_mesa_texformat_argb1555) {
                for (col = 0; col < srcWidth; col++) {
                   dstUS[col] = PACK_COLOR_1555( CHAN_TO_UBYTE(src[ACOMP]),
                                                 CHAN_TO_UBYTE(src[RCOMP]),
