@@ -97,6 +97,36 @@ static int glbCurrentBoard = 0;
  * build, so this is hygiene - release what we acquired - not a proven cure. */
 static int glbProcessExiting = 0;
 
+/* [retro3dfx 0.1.105 candidate] RETROGL_STRIPS: what the LAST WHOLE FRAME
+ * sent - the strip counters (fxtris.c) at the last swap less those at the
+ * swap before it. fxMesaSwapBuffers marks every swap while strips are on, and
+ * the exit log prints the last frame beside the process totals
+ * (cleangraphics). A capture of a frozen demo shows that last frame, so its
+ * fan count is measured, not inferred from the whole process. */
+typedef struct {
+   unsigned long tris, fanned, fans, stripped, strips;
+} fxstrip_count;
+static fxstrip_count fxstrip_atswap, fxstrip_frame;
+static unsigned long fxstrip_swaps;
+
+static void
+fxstrip_frame_mark(void)
+{
+   fxstrip_count now;
+   now.tris = fxstrip_tris;
+   now.fanned = fxstrip_fanned;
+   now.fans = fxstrip_fans;
+   now.stripped = fxstrip_stripped;
+   now.strips = fxstrip_strips;
+   fxstrip_frame.tris = now.tris - fxstrip_atswap.tris;
+   fxstrip_frame.fanned = now.fanned - fxstrip_atswap.fanned;
+   fxstrip_frame.fans = now.fans - fxstrip_atswap.fans;
+   fxstrip_frame.stripped = now.stripped - fxstrip_atswap.stripped;
+   fxstrip_frame.strips = now.strips - fxstrip_atswap.strips;
+   fxstrip_atswap = now;
+   fxstrip_swaps++;
+}
+
 #if defined(__WIN32__)
 static int
 cleangraphics(void)
@@ -112,6 +142,11 @@ cleangraphics(void)
               " y tie, %lu at an area in doubt and %lu at a triangle Glide culls",
               fxstrip_stripped, fxstrip_tris, fxstrip_strips, fxstrip_fanned, fxstrip_fans,
               fxstrip_lists, fxstrip_xties, fxstrip_xareas, fxstrip_xculls);
+   if (fxstrip_min)   /* [retro3dfx 0.1.105 candidate] the last whole frame (fxstrip_frame_mark) */
+      rgl_log("strip last frame: swap %lu sent %lu of %lu listed triangles in %lu fan(s)"
+              " and %lu in %lu strip(s)", fxstrip_swaps, fxstrip_frame.fanned,
+              fxstrip_frame.tris, fxstrip_frame.fans, fxstrip_frame.stripped,
+              fxstrip_frame.strips);
    if (fxMesaCurrentCtx) {
       glbTotNumCtx = 1;
       fxMesaDestroyContext(fxMesaCurrentCtx);   /* -> fxCloseHardware */
@@ -1713,6 +1748,10 @@ fxMesaMakeCurrent(fxMesaContext fxMesa)
 void GLAPIENTRY
 fxMesaSwapBuffers(void)
 {
+   /* [retro3dfx 0.1.105 candidate] RETROGL_STRIPS: a frame ends here; the
+    * exit log reports the last whole one (fxstrip_frame_mark) */
+   if (fxstrip_min)
+      fxstrip_frame_mark();
    /* [retro3dfx] FX_PROFILE=1: per-frame cost report, every 100 frames. */
    {
       extern unsigned long fxp_setup_calls, fxp_dbl_calls, fxp_single_calls;
