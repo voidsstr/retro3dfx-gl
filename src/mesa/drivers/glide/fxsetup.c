@@ -1396,7 +1396,7 @@ fxGetTexSetConfiguration(GLcontext * ctx,
 
 static void
 fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj,
-                        GLuint unit)   /* [retro3dfx 0.1.106 I4] the GL unit tObj is bound to */
+                        GLuint unit /* [retro3dfx 0.1.106 I4] the GL unit tObj is bound to */)
 {
    tfxTexInfo *ti = fxTMGetTexInfo(tObj);
    int tmu;
@@ -1823,7 +1823,7 @@ static void
 fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
 			struct gl_texture_object *tObj0,
 			struct gl_texture_object *tObj1,
-			GLuint unit0, GLuint unit1)   /* [retro3dfx 0.1.106 I4] the GL units tObj0 and tObj1 are bound to */
+			GLuint unit0, GLuint unit1 /* [retro3dfx 0.1.106 I4] the GL units tObj0 and tObj1 are bound to */)
 {
 #define T0_NOT_IN_TMU  0x01
 #define T1_NOT_IN_TMU  0x02
