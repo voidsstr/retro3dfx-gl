@@ -1029,6 +1029,20 @@ fxMesaCreateContext(GLuint win,
                          : "Glide did not report its depth (grGet GR_BITS_DEPTH failed)",
                (int) depthSize);
  }
+ /* [retro3dfx 0.1.105 candidate] tnl/t_array_api.c RETROGL_COMPACT2: how
+  * RETROGL_TNL_COMPACT's compaction runs (the same draws either way) */
+ {
+    extern int tnl_compact_mode, tnl_compact2_mode;
+    rgl_log("compact2: RETROGL_COMPACT2=%d%s (tnl/t_array_api.c) - %s", tnl_compact2_mode != 0,
+            fxtnlc2_known ? "" : " [unknown value: 1 applies]",
+            tnl_compact_mode == 0
+            ? "RETROGL_TNL_COMPACT=0: glDrawElements is not compacted, the switch does not apply"
+            : tnl_compact2_mode != 0
+            ? "on: one pass over the indices finds their range and unique vertices and numbers"
+              " a one-chunk gather, the gather copies every array in prefetched blocks, and only"
+              " the enabled arrays are saved (0.1.104's draws, byte for byte)"
+            : "off: 0.1.104's compaction passes");
+ }
  /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: the value, and whether
   * this process keys draws ("doom3": only in RETROGL_EMULATE's scope) */
  {
@@ -1486,6 +1500,18 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
                  (double) tnl_compact_n[0], (double) tnl_compact_n[1], (double) tnl_compact_n[2],
                  (double) tnl_compact_n[4], (double) tnl_compact_n[3], (double) tnl_compact_idx,
                  (double) tnl_compact_uniq, (double) tnl_compact_range);
+   }
+   /* [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2: how its gathers were
+    * numbered (the extern's type is the definition's: keep them the same) */
+   {
+      extern int tnl_compact_mode, tnl_compact2_mode;
+      extern unsigned long long tnl_compact2_n[3];
+      if (tnl_compact_mode > 0 && tnl_compact2_mode != 0)
+         rgl_log("compact2 totals: RETROGL_COMPACT2=1 - of the gathered draws above, %.0f "
+                 "drawn from the one pass's numbering, %.0f numbered chunk by chunk; %.0f "
+                 "pass(es) ran again after the map grew",
+                 (double) tnl_compact2_n[0], (double) tnl_compact2_n[1],
+                 (double) tnl_compact2_n[2]);
    }
    /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: THIS context's
     * counters (TNLcontext reuse_n, 64-bit), before the tnl context goes
