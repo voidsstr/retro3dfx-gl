@@ -2378,15 +2378,17 @@ fxSetupTextureNvZero_NoLock(GLcontext * ctx)
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
 
    if (fxMesa->HaveCmbExt) {
-      /* (A + B) * C + D with every operand zero, C not inverted: 0 */
+      /* colour, (A + B) * C + D: (ITRGB + 0) * (1 - 0) + 0, the iterated colour */
       fx_sh_grColorCombineExt(fxMesa, GR_CMBX_ITRGB, GR_FUNC_MODE_X,
                               GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
                               GR_CMBX_ZERO, FXTRUE, GR_CMBX_ZERO, FXFALSE, 0, FXFALSE);
+      /* alpha, (A + B) * C + D: (0 + 0) * 0 + 0 = 0, source alpha 0 */
       fx_sh_grAlphaCombineExt(fxMesa, GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
                               GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
                               GR_CMBX_ZERO, FXFALSE, GR_CMBX_ZERO, FXFALSE, 0, FXFALSE);
    }
    else {
+      /* colour LOCAL, the local colour being the iterated one; alpha ZERO */
       grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE,
                      GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
       grAlphaCombine(GR_COMBINE_FUNCTION_ZERO, GR_COMBINE_FACTOR_NONE,
