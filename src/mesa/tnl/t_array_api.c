@@ -1012,8 +1012,14 @@ unsigned long long tnl_compact2_n[3];   /* gathers drawn from the one pass's num
 #define TNLC_BLK 32             /* vertices a gather block copies, array by array */
 #if defined(__GNUC__)
 #define TNLC_PREFETCH(addr) __builtin_prefetch((const void *) (addr))
+/* tnlc_prefetch is inlined where it is called, always: GCC 13 - the ICD's
+ * compiler - finds a function that only prefetches free of side effects (its
+ * mod/ref analysis) and deletes every call to it, so the first build of this
+ * gather carried no prefetch instruction at all */
+#define TNLC_ALWAYS_INLINE __inline__ __attribute__((always_inline))
 #else
 #define TNLC_PREFETCH(addr) ((void) 0)
+#define TNLC_ALWAYS_INLINE
 #endif
 
 /* one enabled array of a gather: its vertex 0, its scratch, its sizes */
@@ -1057,7 +1063,7 @@ tnlc_stream(struct tnlc_gpf *pf, GLuint *npf, const GLubyte *base, GLuint esz, G
 
 /* the source vertices src[j0 .. j1) of every stream, ahead of their copies
  * (a prefetch never faults, and every address is a vertex the draw reads) */
-static void
+static TNLC_ALWAYS_INLINE void
 tnlc_prefetch(const struct tnlc_gpf *pf, GLuint npf, const GLuint *src, GLuint j0, GLuint j1)
 {
    GLuint s, j;
