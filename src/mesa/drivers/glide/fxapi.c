@@ -1505,13 +1505,16 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
     * numbered (the extern's type is the definition's: keep them the same) */
    {
       extern int tnl_compact_mode, tnl_compact2_mode;
-      extern unsigned long long tnl_compact2_n[3];
+      extern unsigned long long tnl_compact2_n[5];
       if (tnl_compact_mode > 0 && tnl_compact2_mode != 0)
          rgl_log("compact2 totals: RETROGL_COMPACT2=1 - of the gathered draws above, %.0f "
                  "drawn from the one pass's numbering, %.0f numbered chunk by chunk; %.0f "
-                 "pass(es) ran again after the map grew",
+                 "pass(es) ran again after the map grew; %.0f draw(s) numbered by the one "
+                 "pass then went to Mesa's range path or a rebase (%.0f indices numbered "
+                 "for nothing)",
                  (double) tnl_compact2_n[0], (double) tnl_compact2_n[1],
-                 (double) tnl_compact2_n[2]);
+                 (double) tnl_compact2_n[2], (double) tnl_compact2_n[3],
+                 (double) tnl_compact2_n[4]);
    }
    /* [retro3dfx 0.1.94] tnl/t_reuse.h RETROGL_TNL_REUSE: THIS context's
     * counters (TNLcontext reuse_n, 64-bit), before the tnl context goes

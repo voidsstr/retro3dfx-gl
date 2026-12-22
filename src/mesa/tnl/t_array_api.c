@@ -1004,9 +1004,12 @@ int tnl_compact2_mode = -1;     /* set by the driver (fx: RETROGL_COMPACT2, read
                                  * its other switches at the first board open); 0 =
                                  * 0.1.104's passes, anything else these - a driver
                                  * that never sets it gets these */
-unsigned long long tnl_compact2_n[3];   /* gathers drawn from the one pass's numbering,
+unsigned long long tnl_compact2_n[5];   /* gathers drawn from the one pass's numbering,
                                          * gathers numbered chunk by chunk, passes run
-                                         * again after the map grew */
+                                         * again after the map grew; draws the one pass
+                                         * numbered that then went to Mesa's range path
+                                         * or a REBASE, which throw the numbering away,
+                                         * and the indices those passes numbered */
 
 #define TNLC_VMAX (1u << 22)    /* 4M vertices: not a sane index (0.1.104's limit) */
 #define TNLC_BLK 32             /* vertices a gather block copies, array by array */
@@ -1155,7 +1158,9 @@ tnl_compact2_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLui
     * (0.1.104's chunks: whole triangles under the vertex-buffer size for
     * GL_TRIANGLES, one chunk for any other mode) - when the scratch already
     * holds the list, so no grow moves: a draw that takes another way leaves
-    * only numbers nobody reads, under a stamp generation no later pass uses. */
+    * only numbers nobody reads, under a stamp generation no later pass uses.
+    * The draws that take Mesa's range path or a REBASE after numbering are
+    * counted (tnl_compact2_n[3], their indices [4]): what those stores cost. */
    numbered = (mode != GL_TRIANGLES || n <= (lim / 3) * 3)
               && n <= tnlc.eltsize && n <= tnlc.srcsize;
    for (;;) {
@@ -1216,6 +1221,10 @@ tnl_compact2_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLui
    /* Mesa's own zero-based path when it applies and is dense */
    if (maxv < lim && maxv < n && maxv + 1 <= uniq + uniq / 4) {
       tnl_compact_n[0]++;
+      if (numbered) {           /* the one pass numbered for nothing */
+         tnl_compact2_n[3]++;
+         tnl_compact2_n[4] += n;
+      }
       _tnl_draw_range_elements(ctx, mode, maxv + 1, count, (GLuint *) ind,
                                &ctx->Array.Vertex, 0, NULL);
       return GL_TRUE;
@@ -1249,6 +1258,10 @@ tnl_compact2_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLui
       tnl_compact_idx += n;
       tnl_compact_uniq += uniq;
       tnl_compact_range += range;
+      if (numbered) {           /* the one pass numbered for nothing */
+         tnl_compact2_n[3]++;
+         tnl_compact2_n[4] += n;
+      }
       _tnl_draw_range_elements(ctx, mode, range, count, elts, &saved[0], minv, NULL);
       tnlc_put_back(ea, saved, ne);
       return GL_TRUE;
