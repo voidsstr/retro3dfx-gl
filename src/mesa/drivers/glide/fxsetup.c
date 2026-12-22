@@ -296,7 +296,9 @@ static void fx_sh_grColorCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
  * fxsetup.h makes at every texture setup, routed through fxstatetex.h's shadow
  * (why each one is safe to skip, and why the TMU pair goes as a pair, is
  * explained there). Off, each wrapper is one test of fxst_on and then the
- * exact call the ICD always made.
+ * exact call the ICD always made - and, since 0.1.106 (I5), the same drop of
+ * the classic combine shadows it makes with the shadow on, because the call
+ * changed what they describe.
  *
  * Where Glide's combine state can change behind this shadow, and what drops
  * it (checked against every call site in the ICD):
@@ -330,10 +332,13 @@ fx_sh_grColorCombineExt(fxMesaContext fxMesa,
       k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
       if (!fxst_cc(&fxst, k))
          return;
-      /* it turns GR_COMBINEEXT_MODE on: a classic re-issue must go out */
-      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
-      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    }
+   /* it turns GR_COMBINEEXT_MODE on: a classic re-issue must go out.
+    * [retro3dfx 0.1.106 I5] with the shadow off as well - the classic shadow
+    * (0.1.52) is always on, and RETROGL_EXT_SHADOW=0 left it believing the
+    * classic combine it last sent was still in force */
+   memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+   memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    fxMesa->Glide.grColorCombineExt(a, a_mode, b, b_mode, c, c_invert,
                                    d, d_invert, shift, invert);
 }
@@ -352,9 +357,10 @@ fx_sh_grAlphaCombineExt(fxMesaContext fxMesa,
       k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
       if (!fxst_ac(&fxst, k))
          return;
-      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
-      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    }
+   /* [retro3dfx 0.1.106 I5] shadow on or off, as fx_sh_grColorCombineExt */
+   memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+   memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    fxMesa->Glide.grAlphaCombineExt(a, a_mode, b, b_mode, c, c_invert,
                                    d, d_invert, shift, invert);
 }
@@ -378,15 +384,18 @@ fx_sh_grTexCombineExtPair(fxMesaContext fxMesa, GrChipID_t tmu,
       kc[9] = co->Invert;
       if (!fxst_tpair(&fxst, (int) tmu, ka, kc))
          return;
-      /* The 0.1.52 classic grTexCombine shadow is stale from here, on BOTH
-       * TMUs: this pair rewrites the bits grTexCombine set on its own TMU,
-       * and ORs the other TMU's extended masks into that TMU's tmuMaskShadow
-       * bit, which a classic grTexCombine there would reset. (Off, nothing
-       * is dropped - today's behaviour, kept byte-for-byte; on Napalm that
-       * lets the TMU1-texture path skip TMU0's passthrough grTexCombine after
-       * a multitextured setup, leaving TMU0 on the multitexture combine.) */
-      memset(&fxShadow.sh_tcomb, 0xff, sizeof(fxShadow.sh_tcomb));
    }
+   /* The 0.1.52 classic grTexCombine shadow is stale from here, on BOTH
+    * TMUs: this pair rewrites the bits grTexCombine set on its own TMU, and
+    * ORs the other TMU's extended masks into that TMU's tmuMaskShadow bit,
+    * which a classic grTexCombine there would reset.
+    * [retro3dfx 0.1.106 I5] dropped with RETROGL_EXT_SHADOW off as well: the
+    * classic shadow is always on, and up to 0.1.105 the shadow-off path kept
+    * it - on Napalm that let the TMU1-texture path skip TMU0's passthrough
+    * grTexCombine after a multitextured setup, leaving TMU0 on the
+    * multitexture combine. With the shadow on (the default since 0.1.89)
+    * this is the drop it always made, at the same point. */
+   memset(&fxShadow.sh_tcomb, 0xff, sizeof(fxShadow.sh_tcomb));
    fxMesa->Glide.grTexAlphaCombineExt(tmu, al->SourceA, al->ModeA,
                                       al->SourceB, al->ModeB,
                                       al->SourceC, al->InvertC,
