@@ -976,6 +976,17 @@ fxMesaCreateContext(GLuint win,
          : "each palette from cached decoded normals in integer arithmetic (bit-exact to"
            " 0.1.93's), a flat palette keyed without its light texel, and not sent when"
            " the table holds it at the card's 6-bit precision");
+ /* [retro3dfx 0.1.105 candidate] fxd3psse.h: who builds those palettes */
+ rgl_log("d3palsse: RETROGL_D3PALSSE=%d%s (fxd3psse.h) - %s", fxd3s_cfg == FXDM_ON,
+         fxd3s_known ? "" : " [unknown value: 1 applies]",
+         fxd3p_mode_cur == FXD3P_REF
+         ? "RETROGL_DOT3PAL=0 builds with 0.1.93's builders: the switch does not apply"
+         : fxd3s_on
+         ? "each palette's entries four at a time with SSE (bit-exact to fxd3pal.h's"
+           " integer builders)"
+         : fxd3s_cfg == FXDM_ON
+         ? "CPUID reports no SSE on this CPU: fxd3pal.h's integer builders"
+         : "fxd3pal.h's integer builders (0.1.104), one entry at a time");
  /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
  rgl_log("trilinear: RETROGL_TRILINEAR=%s%s (fxtrilin.h) - %s",
          fxtri_mode_cur == FXTRI_DITHER ? "dither" : "0",
@@ -1580,6 +1591,11 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxd3p_mode_cur == FXD3P_NODL ? "nodl: a DOT3 palette was in the table - "
               "the picture is WRONG" : "the table held it at 6666 precision",
               fxd3_pals, fxd3p_flats, fxd3p_constL);
+   /* [retro3dfx 0.1.105 candidate] fxd3psse.h: how many of them it built */
+   if (fxem_scope && fxd3p_built)
+      rgl_log("d3palsse totals: RETROGL_D3PALSSE=%d - %lu of the %lu palette(s) built above "
+              "were built with SSE (fxd3psse.h); the rest are flat palettes, fxd3pal.h's "
+              "integer builders' or RETROGL_DOT3PAL=0's", fxd3s_on, fxd3s_built, fxd3p_built);
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face (fxcube.c): what the face binner
     * drew, and every draw or primitive it did not */
    if (fxem_scope && fxcm_mode_cur == FXCM_FACE)

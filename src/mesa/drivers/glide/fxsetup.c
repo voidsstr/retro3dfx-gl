@@ -44,6 +44,7 @@
 #include "fxdrv.h"
 #include "fxtrilin.h"   /* [retro3dfx 0.1.101 candidate] RETROGL_TRILINEAR */
 #include "fxstrip.h"    /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
+#include "fxd3psse.h"   /* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE */
 
 /* [retro3dfx] Glide state shadow cache.
  *
@@ -474,6 +475,12 @@ unsigned long fxd3p_flats;   /* DOT3 draws with the flat palette (vertex mode, l
 unsigned long fxd3p_flatkept; /* of fxd3p_kept: flat palettes, which 0.1.93 re-sent per light texel */
 unsigned long fxd3p_constL;  /* DOT3 draws with one constant light vector (a stride-0 array) */
 static fxd3p_cache_t fxd3p_cache;
+/* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE (fxd3psse.h): fxd3s_cfg = the
+ * switch as written (FXDM_*; -1 = not read yet), fxd3s_cpu = CPUID reports SSE
+ * and MMX, fxd3s_on = both: fxd3_ensure builds with fxd3psse.h and its cache */
+int fxd3s_on = 0, fxd3s_known = 1, fxd3s_cfg = -1, fxd3s_cpu = 0;
+unsigned long fxd3s_built;  /* palettes built by fxd3psse.h's SSE builders */
+static fxd3s_cache_t fxd3s_cache;
 
 void
 fxDoom3ReadSwitches(void)
@@ -485,6 +492,12 @@ fxDoom3ReadSwitches(void)
    fxem_scope = fxem_in_scope(fxem_mode_cur, fxem_exe_d3);
    fxd3_mode_cur = fxd3_mode(getenv("RETROGL_DOT3"), &fxd3_known);
    fxd3p_mode_cur = fxd3p_mode(getenv("RETROGL_DOT3PAL"), &fxd3p_known);
+   /* [retro3dfx 0.1.105 candidate] fxd3psse.h: the "fast" palette's entries
+    * four at a time with SSE, bit-exact to fxd3pal.h's. On by default where
+    * CPUID reports SSE; 0 or an off word = fxd3pal.h's integer builders */
+   fxd3s_cfg = fxd3s_mode(getenv("RETROGL_D3PALSSE"), &fxd3s_known);
+   fxd3s_cpu = fxd3s_cpu_sse();
+   fxd3s_on = fxd3s_active(fxd3s_cfg, fxd3s_cpu);
    /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where
     * the chip's interpolation of it is off. Opt-in: the picture is closer to a
     * full-OpenGL reference and DOOM 3 runs 5-12 % slower on .124 (retro-agent
@@ -634,10 +647,19 @@ fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
       fxMesa->d3palGen = fxd3p_gen;
       return;
    }
-   r = fxd3p_prepare(fxd3p_mode_cur, vertex, key, (const unsigned int *) src, fxd3p_gen,
-                     fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
-                     fxMesa->d3palGen, fxMesa->d3palHw, &fxd3p_cache,
-                     (unsigned int *) pal.data, &decoded);
+   /* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE: fxd3psse.h's mirror of
+    * fxd3p_prepare (the same answers and entries, SSE builders, its own cache
+    * of the same keys); off, or no SSE: fxd3pal.h's */
+   if (fxd3s_on)
+      r = fxd3s_prepare(fxd3p_mode_cur, vertex, key, (const unsigned int *) src, fxd3p_gen,
+                        fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
+                        fxMesa->d3palGen, fxMesa->d3palHw, &fxd3s_cache,
+                        (unsigned int *) pal.data, &decoded);
+   else
+      r = fxd3p_prepare(fxd3p_mode_cur, vertex, key, (const unsigned int *) src, fxd3p_gen,
+                        fxMesa->d3palInHw, fxMesa->d3palKey, fxMesa->d3palSrc,
+                        fxMesa->d3palGen, fxMesa->d3palHw, &fxd3p_cache,
+                        (unsigned int *) pal.data, &decoded);
    fxd3p_decodes += decoded;
    if (r == FXD3P_KEEP) {
       fxd3p_kept++;
@@ -646,6 +668,8 @@ fxd3_ensure(fxMesaContext fxMesa, GLint tmu, const FxU32 *src, GLuint key)
       return;
    }
    fxd3p_built++;
+   if (fxd3s_on && !fxd3p_flat(key, vertex))
+      fxd3s_built++;   /* [0.1.105 candidate] built by fxd3psse.h's SSE builders */
    if (r == FXD3P_SEND) {
       fxMesa->Glide.grTexDownloadTableExt(tmu, GR_TEXTABLE_PALETTE_6666_EXT, &pal);
       MEMCPY(fxMesa->d3palHw, pal.data, sizeof(fxMesa->d3palHw));
