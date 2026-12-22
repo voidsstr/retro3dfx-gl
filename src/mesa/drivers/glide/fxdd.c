@@ -2321,11 +2321,28 @@ fx_check_IsInHardware(GLcontext * ctx)
       fxMesa->s2split = GL_TRUE;
    }
 
+   /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners (fxnv10.h;
+    * ctx->NVCombine.enabled can only be set where RETROGL_NV10 advertised the
+    * extension). Under combiners the texture environment is not used, so the
+    * cube/DOT3 classification below does not apply. S1 has no classifier: a
+    * draw that writes R, G or B is dropped; any other is drawn untextured with
+    * source alpha 0 (FXD3S_NV_ZERO), after the frame-buffer tests below and
+    * without the texture tests (fxnv_s1_fallback). */
+   if (ctx->NVCombine.enabled) {
+      if (fxnv_s1_fallback(ctx->Color.ColorMask[RCOMP], ctx->Color.ColorMask[GCOMP],
+                           ctx->Color.ColorMask[BCOMP]) == FXNV_S1_DROP) {
+         fxMesa->d3state = FXD3S_SKIP;
+         fxMesa->d3why = FXD3_WHY_NV_UNKNOWN;
+         fxMesa->s2split = GL_FALSE;
+         return 0;
+      }
+      fxMesa->d3state = FXD3S_NV_ZERO;
+   }
    /* [retro3dfx 0.1.93] RETROGL_DOT3 / RETROGL_CUBEMAP: the VSA-100 samples
     * no cube map and computes no dot product. DOOM 3's bump pass is drawn
     * with a palette (unit 1 is consumed); any other use is dropped. A dropped
     * draw needs none of the tests below - nothing of it reaches the card. */
-   if (((ctx->Texture.Unit[0]._ReallyEnabled | ctx->Texture.Unit[1]._ReallyEnabled)
+   else if (((ctx->Texture.Unit[0]._ReallyEnabled | ctx->Texture.Unit[1]._ReallyEnabled)
         & TEXTURE_CUBE_BIT)
        || fxd3_unit_dot3(&ctx->Texture.Unit[0])
        || fxd3_unit_dot3(&ctx->Texture.Unit[1])) {
@@ -2393,6 +2410,11 @@ fx_check_IsInHardware(GLcontext * ctx)
         (ctx->Color.ColorMask[GCOMP] != ctx->Color.ColorMask[BCOMP]))) {
       return FX_FALLBACK_COLORMASK;
    }
+
+   /* [retro3dfx 0.1.107-nv10 candidate] a combiner draw drawn with source
+    * alpha 0 is untextured: the texture tests below do not apply */
+   if (fxMesa->d3state == FXD3S_NV_ZERO)
+      return 0;
 
    /* Unsupported texture/multitexture cases */
 

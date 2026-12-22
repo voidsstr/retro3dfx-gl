@@ -773,7 +773,9 @@ void fxChooseVertexState( GLcontext *ctx )
     * fxCheckIsInHardware) run fx_check_IsInHardware first. */
    GLuint units = fxd3_emit_units(ctx->Texture._EnabledUnits,
                                   fxMesa->d3state == FXD3S_DOT3,
-                                  fxMesa->d3state == FXD3S_DOT3V);
+                                  fxMesa->d3state == FXD3S_DOT3V
+                                  /* [0.1.107-nv10] untextured, as DOT3V */
+                                  || fxMesa->d3state == FXD3S_NV_ZERO);
 
    if (fxMesa->snapVertices)
       ind |= SETUP_SNAP;

@@ -2367,6 +2367,34 @@ fxSetupTextureNone_NoLock(GLcontext * ctx)
 
 #include "fxsetup.h"
 
+/* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners, S1 (fxnv10.h
+ * fxnv_s1_fallback): a draw under combiners that writes no R, G or B is drawn
+ * untextured with source alpha 0 under the game's own blend - ONE, ZERO writes
+ * 0, DST_ALPHA, ZERO gives 0, DST_ALPHA, SRC_ALPHA gives 0: the light adds
+ * nothing for that surface. The colour is the iterated one (not written). */
+static void
+fxSetupTextureNvZero_NoLock(GLcontext * ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+
+   if (fxMesa->HaveCmbExt) {
+      /* (A + B) * C + D with every operand zero, C not inverted: 0 */
+      fx_sh_grColorCombineExt(fxMesa, GR_CMBX_ITRGB, GR_FUNC_MODE_X,
+                              GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
+                              GR_CMBX_ZERO, FXTRUE, GR_CMBX_ZERO, FXFALSE, 0, FXFALSE);
+      fx_sh_grAlphaCombineExt(fxMesa, GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
+                              GR_CMBX_ZERO, GR_FUNC_MODE_ZERO,
+                              GR_CMBX_ZERO, FXFALSE, GR_CMBX_ZERO, FXFALSE, 0, FXFALSE);
+   }
+   else {
+      grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE,
+                     GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+      grAlphaCombine(GR_COMBINE_FUNCTION_ZERO, GR_COMBINE_FACTOR_NONE,
+                     GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+   }
+   fxMesa->lastUnitsMode = FX_UM_NONE;
+}
+
 /************************************************************************/
 /************************** Texture Mode SetUp **************************/
 /************************************************************************/
@@ -2384,6 +2412,13 @@ fxSetupTexture_NoLock(GLcontext * ctx)
     * itself, before that face's triangles (fxcube.c, fxSetupTextureFace) */
    if (fxMesa->d3state == FXD3S_CUBE && !fxMesa->cfFaceSetup)
       return;
+
+   /* [retro3dfx 0.1.107-nv10 candidate] a combiner draw S1 draws with source
+    * alpha 0 (fxnv10.h fxnv_s1_fallback) */
+   if (fxMesa->d3state == FXD3S_NV_ZERO) {
+      fxSetupTextureNvZero_NoLock(ctx);
+      return;
+   }
 
    if (fxMesa->HaveCmbExt) {
       /* [retro3dfx 0.1.93] RETROGL_DOT3=vertex on an unpaletted normal map:

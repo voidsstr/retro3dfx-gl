@@ -1571,6 +1571,10 @@ static void fxRunPipeline( GLcontext *ctx )
          fxcf_soft++;
       else if (fxMesa->d3why == FXD3_WHY_CF_PALETTE)
          fxcf_paletted++;
+      else if (fxMesa->d3why == FXD3_WHY_NV_UNKNOWN)   /* [0.1.107-nv10] fxnv10.h */
+         fxnv_unknown++;
+      else if (fxMesa->d3why == FXD3_WHY_NV_SOFT)
+         fxnv_softdrop++;
       else
          fxcm_skipped++;
       return;
@@ -1802,6 +1806,31 @@ void fxCheckIsInHardware( GLcontext *ctx )
       fxMesa->d3state = FXD3S_SKIP;
       fxMesa->d3why = FXD3_WHY_CF_SOFT;
       newfallback = 0;
+   }
+   /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners (fxnv10.h
+    * fxnv_s1_convert): swrast has no combiners, so a software-fallback bit
+    * left under them (all but the render-mode one, which draws no fragments)
+    * is converted, never taken: the draw is dropped if it writes R, G or B,
+    * else drawn with source alpha 0. Counted as soft, which must read 0 in
+    * DOOM 3; the states drawn with source alpha 0 are counted here too. */
+   else if (ctx->NVCombine.enabled) {
+      const int act = fxnv_s1_convert(newfallback, FX_FALLBACK_RENDER_MODE,
+                                      ctx->Color.ColorMask[RCOMP],
+                                      ctx->Color.ColorMask[GCOMP],
+                                      ctx->Color.ColorMask[BCOMP]);
+      if (act == FXNV_S1_DROP) {
+         fxMesa->d3state = FXD3S_SKIP;
+         fxMesa->d3why = FXD3_WHY_NV_SOFT;
+         fxMesa->s2split = GL_FALSE;
+      }
+      else if (act == FXNV_S1_ZERO)
+         fxMesa->d3state = FXD3S_NV_ZERO;
+      if (act) {
+         newfallback = 0;
+         fxnv_soft++;
+      }
+      if (fxMesa->d3state == FXD3S_NV_ZERO)
+         fxnv_zero++;
    }
    fxMesa->fallback = newfallback;
 
