@@ -1117,6 +1117,14 @@ fetch_a8r8g8b8(const struct gl_texture_image *texImage,
 }
 
 
+/* [retro3dfx 0.1.106] FXT1 texel fetches (swrast's fallback, the
+ * mipmap generator): the level is stored at a whole number of 8x4 blocks per
+ * block row (_mesa_compressed_row_stride), and fxt1_decode_1 finds a texel's
+ * block from the width it is given - so it gets the width rounded up to a
+ * block, fxtc_fxt1_row_width, as fxtc_unforce_level has since 0.1.92. With
+ * mml->width a level narrower than 8 and taller than 4 (4x8, 2x8, 1x16 - the
+ * small mipmaps of a tall texture) read row 4 and below from the first block
+ * row. For a width of 8 or more the two are the same number. */
 static void
 fetch_rgb_fxt1(const struct gl_texture_image *texImage,
 	       GLint i, GLint j, GLint k, GLchan *rgba)
@@ -1126,7 +1134,8 @@ fetch_rgb_fxt1(const struct gl_texture_image *texImage,
     i = i * mml->wScale;
     j = j * mml->hScale;
 
-    fxt1_decode_1(texImage->Data, mml->width, i, j, rgba);
+    fxt1_decode_1(texImage->Data,
+                  (GLint) fxtc_fxt1_row_width((unsigned int) mml->width), i, j, rgba);
     rgba[ACOMP] = 255;
 }
 
@@ -1140,7 +1149,8 @@ fetch_rgba_fxt1(const struct gl_texture_image *texImage,
     i = i * mml->wScale;
     j = j * mml->hScale;
 
-    fxt1_decode_1(texImage->Data, mml->width, i, j, rgba);
+    fxt1_decode_1(texImage->Data,
+                  (GLint) fxtc_fxt1_row_width((unsigned int) mml->width), i, j, rgba);
 }
 
 

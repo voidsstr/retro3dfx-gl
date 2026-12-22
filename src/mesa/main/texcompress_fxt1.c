@@ -173,12 +173,26 @@ texstore_rgba_fxt1(STORE_PARAMS)
 }
 
 
+/* [retro3dfx 0.1.106] fxt1_decode_1 finds texel (i, j)'s block as
+ * (j / 4) * (width / 8) + i / 8, while a level is stored at ceil(width / 8)
+ * blocks per block row (_mesa_compressed_row_stride): for a level narrower
+ * than 8 texels and taller than 4 the true width decodes row 4 and below
+ * from the first block row. Every fetch below hands it the width rounded up
+ * to a whole block - the same number for a width of 8 or more. The glide
+ * driver does the same (fxtexcomp.h fxtc_fxt1_row_width); glGetTexImage of a
+ * compressed level reads through the float fetches here. */
+static INLINE GLint
+fxt1_fetch_width(GLint width)
+{
+   return (width + 7) & ~7;
+}
+
 static void
 fetch_texel_2d_rgba_fxt1( const struct gl_texture_image *texImage,
                           GLint i, GLint j, GLint k, GLchan *texel )
 {
    (void) k;
-   fxt1_decode_1(texImage->Data, texImage->Width, i, j, texel);
+   fxt1_decode_1(texImage->Data, fxt1_fetch_width(texImage->Width), i, j, texel);
 }
 
 
@@ -189,7 +203,7 @@ fetch_texel_2d_f_rgba_fxt1( const struct gl_texture_image *texImage,
    /* just sample as GLchan and convert to float here */
    GLchan rgba[4];
    (void) k;
-   fxt1_decode_1(texImage->Data, texImage->Width, i, j, rgba);
+   fxt1_decode_1(texImage->Data, fxt1_fetch_width(texImage->Width), i, j, rgba);
    texel[RCOMP] = CHAN_TO_FLOAT(rgba[RCOMP]);
    texel[GCOMP] = CHAN_TO_FLOAT(rgba[GCOMP]);
    texel[BCOMP] = CHAN_TO_FLOAT(rgba[BCOMP]);
@@ -202,7 +216,7 @@ fetch_texel_2d_rgb_fxt1( const struct gl_texture_image *texImage,
                          GLint i, GLint j, GLint k, GLchan *texel )
 {
    (void) k;
-   fxt1_decode_1(texImage->Data, texImage->Width, i, j, texel);
+   fxt1_decode_1(texImage->Data, fxt1_fetch_width(texImage->Width), i, j, texel);
    texel[ACOMP] = 255;
 }
 
@@ -214,7 +228,7 @@ fetch_texel_2d_f_rgb_fxt1( const struct gl_texture_image *texImage,
    /* just sample as GLchan and convert to float here */
    GLchan rgba[4];
    (void) k;
-   fxt1_decode_1(texImage->Data, texImage->Width, i, j, rgba);
+   fxt1_decode_1(texImage->Data, fxt1_fetch_width(texImage->Width), i, j, rgba);
    texel[RCOMP] = CHAN_TO_FLOAT(rgba[RCOMP]);
    texel[GCOMP] = CHAN_TO_FLOAT(rgba[GCOMP]);
    texel[BCOMP] = CHAN_TO_FLOAT(rgba[BCOMP]);
