@@ -40,6 +40,7 @@
 #include "glapitable.h"
 #include "glthread.h"
 #include "math/m_matrix.h"	/* GLmatrix */
+#include "../drivers/glide/fxnv10.h"	/* [retro3dfx 0.1.107-nv10] struct fxnv_state (GL_NV_register_combiners) */
 
 
 /**
@@ -603,6 +604,7 @@ struct gl_enable_attrib {
    GLboolean VertexProgramTwoSide;
    /* GL_ARB_point_sprite / GL_NV_point_sprite */
    GLboolean PointSprite;
+   GLboolean RegisterCombiners;       /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] */
 };
 
 
@@ -1950,6 +1952,7 @@ struct gl_extensions
    GLboolean NV_fragment_program;
    GLboolean NV_light_max_exponent;
    GLboolean NV_point_sprite;
+   GLboolean NV_register_combiners;   /* [retro3dfx 0.1.107-nv10] main/nvcombine.c */
    GLboolean NV_texgen_reflection;
    GLboolean NV_texture_rectangle;
    GLboolean NV_vertex_program;
@@ -2411,6 +2414,12 @@ struct __GLcontextRec {
    void *acache_context;
    void *aelt_context;
    /*@}*/
+
+   /** [retro3dfx 0.1.107-nv10] GL_NV_register_combiners (main/nvcombine.c,
+    * drivers/glide/fxnv10.h): the enable, the program and the constants, and
+    * a serial a real change bumps. Written only once RETROGL_NV10 installs
+    * the entry points; last, so no member above it moves. */
+   struct fxnv_state NVCombine;
 };
 
 

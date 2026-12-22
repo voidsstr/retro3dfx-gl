@@ -81,6 +81,9 @@ extern void GLAPIENTRY _mesa_save_CallList( GLuint list );
 extern void _mesa_init_display_list( GLcontext * ctx );
 extern void _mesa_save_vtxfmt_init( GLvertexformat *vfmt );
 
+/* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners (main/nvcombine.c) */
+extern void _mesa_dlist_init_nvcombine( struct _glapi_table *table );
+
 
 #else
 
@@ -98,6 +101,9 @@ extern void _mesa_save_vtxfmt_init( GLvertexformat *vfmt );
 
 /** No-op */
 #define _mesa_save_vtxfmt_init(v) ((void)0)
+
+/** No-op */
+#define _mesa_dlist_init_nvcombine(t) ((void)0)
 
 #endif
 

@@ -82,6 +82,7 @@
 
 #include "math/m_matrix.h"
 #include "math/m_xform.h"
+#include "nvcombine.h"	/* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners */
 
 
 /**
@@ -314,6 +315,11 @@ typedef enum {
         /* GL_ARB_occlusion_query */
         OPCODE_BEGIN_QUERY_ARB,
         OPCODE_END_QUERY_ARB,
+        /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c) */
+        OPCODE_COMBINER_PARAMETER_NV,
+        OPCODE_COMBINER_INPUT_NV,
+        OPCODE_COMBINER_OUTPUT_NV,
+        OPCODE_FINAL_COMBINER_INPUT_NV,
 
 	/* Vertex attributes -- fallback for when optimized display
 	 * list build isn't active.
@@ -782,6 +788,11 @@ _mesa_init_lists( void )
       InstSize[OPCODE_BEGIN_QUERY_ARB] = 3;
       InstSize[OPCODE_END_QUERY_ARB] = 2;
 #endif
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] */
+      InstSize[OPCODE_COMBINER_PARAMETER_NV] = 7;
+      InstSize[OPCODE_COMBINER_INPUT_NV] = 7;
+      InstSize[OPCODE_COMBINER_OUTPUT_NV] = 11;
+      InstSize[OPCODE_FINAL_COMBINER_INPUT_NV] = 5;
       InstSize[OPCODE_ATTR_1F] = 3;
       InstSize[OPCODE_ATTR_2F] = 4;
       InstSize[OPCODE_ATTR_3F] = 5;
@@ -4540,6 +4551,168 @@ static void GLAPIENTRY save_ActiveStencilFaceEXT( GLenum face )
 }
 
 
+/* GL_NV_register_combiners [retro3dfx 0.1.107-nv10]: the setters are
+ * compiled, the getters run at once (_mesa_dlist_init_nvcombine). The four
+ * parameter forms make one instruction - the pname, whether it came from a
+ * vector form, and its values as floats (an integer colour mapped as the exec
+ * iv form maps it, INT_TO_FLOAT) - replayed through the float forms, which
+ * then raise the error the original form would have. These are installed only
+ * when RETROGL_NV10 names a mode (main/nvcombine.c _mesa_nvcombine_install). */
+static void
+save_combiner_parameter( GLcontext *ctx, GLenum pname, const GLfloat *v, GLint vec )
+{
+   Node *n = ALLOC_INSTRUCTION( ctx, OPCODE_COMBINER_PARAMETER_NV, 6 );
+   if (n) {
+      n[1].e = pname;
+      n[2].i = vec;
+      n[3].f = v[0];
+      n[4].f = v[1];
+      n[5].f = v[2];
+      n[6].f = v[3];
+   }
+}
+
+static GLboolean
+combiner_param_is_color( GLenum pname )
+{
+   return pname == GL_CONSTANT_COLOR0_NV || pname == GL_CONSTANT_COLOR1_NV;
+}
+
+static void GLAPIENTRY save_CombinerParameterfvNV( GLenum pname, const GLfloat *params )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   GLfloat v[4];
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   v[0] = params[0];
+   if (combiner_param_is_color(pname)) {
+      v[1] = params[1];
+      v[2] = params[2];
+      v[3] = params[3];
+   }
+   else {
+      v[1] = v[2] = v[3] = 0.0F;
+   }
+   save_combiner_parameter( ctx, pname, v, 1 );
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerParameterfvNV)( pname, params );
+   }
+}
+
+static void GLAPIENTRY save_CombinerParameterfNV( GLenum pname, GLfloat param )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   GLfloat v[4];
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   v[0] = param;
+   v[1] = v[2] = v[3] = 0.0F;
+   save_combiner_parameter( ctx, pname, v, 0 );
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerParameterfNV)( pname, param );
+   }
+}
+
+static void GLAPIENTRY save_CombinerParameterivNV( GLenum pname, const GLint *params )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   GLfloat v[4];
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   if (combiner_param_is_color(pname)) {
+      v[0] = INT_TO_FLOAT(params[0]);
+      v[1] = INT_TO_FLOAT(params[1]);
+      v[2] = INT_TO_FLOAT(params[2]);
+      v[3] = INT_TO_FLOAT(params[3]);
+   }
+   else {
+      v[0] = (GLfloat) params[0];
+      v[1] = v[2] = v[3] = 0.0F;
+   }
+   save_combiner_parameter( ctx, pname, v, 1 );
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerParameterivNV)( pname, params );
+   }
+}
+
+static void GLAPIENTRY save_CombinerParameteriNV( GLenum pname, GLint param )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   GLfloat v[4];
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   v[0] = (GLfloat) param;
+   v[1] = v[2] = v[3] = 0.0F;
+   save_combiner_parameter( ctx, pname, v, 0 );
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerParameteriNV)( pname, param );
+   }
+}
+
+static void GLAPIENTRY save_CombinerInputNV( GLenum stage, GLenum portion, GLenum variable,
+                                             GLenum input, GLenum mapping,
+                                             GLenum componentUsage )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   Node *n;
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   n = ALLOC_INSTRUCTION( ctx, OPCODE_COMBINER_INPUT_NV, 6 );
+   if (n) {
+      n[1].e = stage;
+      n[2].e = portion;
+      n[3].e = variable;
+      n[4].e = input;
+      n[5].e = mapping;
+      n[6].e = componentUsage;
+   }
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerInputNV)( stage, portion, variable, input, mapping,
+                                     componentUsage );
+   }
+}
+
+static void GLAPIENTRY save_CombinerOutputNV( GLenum stage, GLenum portion, GLenum abOutput,
+                                              GLenum cdOutput, GLenum sumOutput, GLenum scale,
+                                              GLenum bias, GLboolean abDotProduct,
+                                              GLboolean cdDotProduct, GLboolean muxSum )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   Node *n;
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   n = ALLOC_INSTRUCTION( ctx, OPCODE_COMBINER_OUTPUT_NV, 10 );
+   if (n) {
+      n[1].e = stage;
+      n[2].e = portion;
+      n[3].e = abOutput;
+      n[4].e = cdOutput;
+      n[5].e = sumOutput;
+      n[6].e = scale;
+      n[7].e = bias;
+      n[8].b = abDotProduct;
+      n[9].b = cdDotProduct;
+      n[10].b = muxSum;
+   }
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->CombinerOutputNV)( stage, portion, abOutput, cdOutput, sumOutput, scale,
+                                      bias, abDotProduct, cdDotProduct, muxSum );
+   }
+}
+
+static void GLAPIENTRY save_FinalCombinerInputNV( GLenum variable, GLenum input,
+                                                  GLenum mapping, GLenum componentUsage )
+{
+   GET_CURRENT_CONTEXT(ctx);
+   Node *n;
+   ASSERT_OUTSIDE_SAVE_BEGIN_END_AND_FLUSH(ctx);
+   n = ALLOC_INSTRUCTION( ctx, OPCODE_FINAL_COMBINER_INPUT_NV, 4 );
+   if (n) {
+      n[1].e = variable;
+      n[2].e = input;
+      n[3].e = mapping;
+      n[4].e = componentUsage;
+   }
+   if (ctx->ExecuteFlag) {
+      (*ctx->Exec->FinalCombinerInputNV)( variable, input, mapping, componentUsage );
+   }
+}
+
+
 /* GL_EXT_depth_bounds_test */
 static void GLAPIENTRY save_DepthBoundsEXT( GLclampd zmin, GLclampd zmax )
 {
@@ -6043,6 +6216,30 @@ execute_list( GLcontext *ctx, GLuint list )
             ctx->Exec->EndQueryARB(n[1].e);
             break;
 #endif
+         /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] */
+         case OPCODE_COMBINER_PARAMETER_NV:
+            {
+               GLfloat v[4];
+               v[0] = n[3].f;
+               v[1] = n[4].f;
+               v[2] = n[5].f;
+               v[3] = n[6].f;
+               if (n[2].i)
+                  (*ctx->Exec->CombinerParameterfvNV)(n[1].e, v);
+               else
+                  (*ctx->Exec->CombinerParameterfNV)(n[1].e, v[0]);
+            }
+            break;
+         case OPCODE_COMBINER_INPUT_NV:
+            (*ctx->Exec->CombinerInputNV)(n[1].e, n[2].e, n[3].e, n[4].e, n[5].e, n[6].e);
+            break;
+         case OPCODE_COMBINER_OUTPUT_NV:
+            (*ctx->Exec->CombinerOutputNV)(n[1].e, n[2].e, n[3].e, n[4].e, n[5].e, n[6].e,
+                                           n[7].e, n[8].b, n[9].b, n[10].b);
+            break;
+         case OPCODE_FINAL_COMBINER_INPUT_NV:
+            (*ctx->Exec->FinalCombinerInputNV)(n[1].e, n[2].e, n[3].e, n[4].e);
+            break;
 	 case OPCODE_ATTR_1F:
 	    (*ctx->Exec->VertexAttrib1fNV)(n[1].e, n[2].f);
 	    break;
@@ -7639,6 +7836,31 @@ _mesa_init_dlist_table( struct _glapi_table *table, GLuint tableSize )
 
    /* 299. GL_EXT_blend_equation_separate */
    table->BlendEquationSeparateEXT = save_BlendEquationSeparateEXT;
+}
+
+
+/**
+ * [retro3dfx 0.1.107-nv10] GL_NV_register_combiners in the display-list
+ * table: the setters are compiled, the getters run at once. Called only by
+ * main/nvcombine.c _mesa_nvcombine_install (RETROGL_NV10 names a mode), so
+ * without the switch these slots keep the no-op 0.1.105 had there.
+ */
+void
+_mesa_dlist_init_nvcombine( struct _glapi_table *table )
+{
+   table->CombinerParameterfvNV = save_CombinerParameterfvNV;
+   table->CombinerParameterfNV = save_CombinerParameterfNV;
+   table->CombinerParameterivNV = save_CombinerParameterivNV;
+   table->CombinerParameteriNV = save_CombinerParameteriNV;
+   table->CombinerInputNV = save_CombinerInputNV;
+   table->CombinerOutputNV = save_CombinerOutputNV;
+   table->FinalCombinerInputNV = save_FinalCombinerInputNV;
+   table->GetCombinerInputParameterfvNV = _mesa_GetCombinerInputParameterfvNV;
+   table->GetCombinerInputParameterivNV = _mesa_GetCombinerInputParameterivNV;
+   table->GetCombinerOutputParameterfvNV = _mesa_GetCombinerOutputParameterfvNV;
+   table->GetCombinerOutputParameterivNV = _mesa_GetCombinerOutputParameterivNV;
+   table->GetFinalCombinerInputParameterfvNV = _mesa_GetFinalCombinerInputParameterfvNV;
+   table->GetFinalCombinerInputParameterivNV = _mesa_GetFinalCombinerInputParameterivNV;
 }
 
 
