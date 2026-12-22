@@ -918,24 +918,29 @@ fxForcedLodBias(fxMesaContext fxMesa)
 /* [retro3dfx 0.1.106 I4] Give a TMU the LOD bias of the GL texture unit whose
  * texture it samples - the one rule (fxlodbias.h fxlb_pick) every setup path
  * uses: the application's own GL_TEXTURE_LOD_BIAS_EXT on that unit once it
- * set one (fxDDTexEnv), else the forced bias, else Glide's default 0.5 (the
- * value every TMU holds after the board open, so in a context where nothing
- * asks for a bias every write puts back the value already there). Shadowed
- * like the other TMU state: a TMU given the same value last is not written
- * again (fxSetupShadowReset drops it after a board open or grGlideSetState,
- * and nothing else in the ICD writes a TMU's bias). */
+ * set one (fxDDTexEnv), else the forced bias, else the bias this board's
+ * Glide opened every TMU with (fxlb_open_bias: 0.5 on a Voodoo 4/5, 0.0 on
+ * the others). Shadowed like the other TMU state: a TMU given the same value
+ * last is not written again (fxSetupShadowReset drops it after a board open
+ * or grGlideSetState, and nothing else in the ICD writes a TMU's bias). Until
+ * the context has written a bias, a dropped shadow is the open-time bias
+ * (fxlb_changed), so a context that asks for no bias writes none at all, as
+ * 0.1.104 did - on every board, whatever its Glide opens with. */
 static void
 fxSetupLodBias(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
 {
    GLcontext *ctx = fxMesa->glCtx;
+   const float open = fxlb_open_bias(fxMesa->type >= GR_SSTTYPE_Voodoo4);
    const int app_set = unit < 2 && fxMesa->lodBiasSet[unit];
    const float bias = fxlb_pick(app_set,
                                 app_set ? ctx->Texture.Unit[unit].LodBias : 0.0f,
                                 fxForcedLodBias(fxMesa),
-                                (float) ctx->Const.MaxTextureLodBias);
+                                (float) ctx->Const.MaxTextureLodBias, open);
 
-   if (tmu < 2 && !fxlb_changed(&fxShadow.sh_lodbias[tmu], bias))
+   if (tmu < 2 && !fxlb_changed(&fxShadow.sh_lodbias[tmu], bias, open,
+                                !fxMesa->lodBiasWritten))
       return;
+   fxMesa->lodBiasWritten = GL_TRUE;
    grTexLodBiasValue(tmu, bias);
 }
 

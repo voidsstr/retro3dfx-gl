@@ -564,6 +564,10 @@ struct tfxMesaContext
     * GL_TEXTURE_LOD_BIAS_EXT on texture unit u in this context (fxDDTexEnv);
     * from then on that unit's own bias is the one its TMU gets (fxlodbias.h) */
    GLboolean lodBiasSet[2];
+   /* lodBiasWritten: fxSetupLodBias has sent a grTexLodBiasValue in this
+    * context. Until it has, a shadow reset leaves the board's open-time bias
+    * in every TMU (fxlodbias.h fxlb_changed), so nothing is written */
+   GLboolean lodBiasWritten;
 
    /* [retro3dfx 0.1.93] DOOM 3-class emulation (fxdoom3.h). d3state is what
     * fx_check_IsInHardware decided for the current state: FXD3S_NONE, a DOT3
