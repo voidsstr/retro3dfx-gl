@@ -44,6 +44,7 @@
 #include "fxdrv.h"
 #include "fxtrilin.h"   /* [retro3dfx 0.1.101 candidate] RETROGL_TRILINEAR */
 #include "fxstrip.h"    /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
+#include "fxlodbias.h"  /* [retro3dfx 0.1.106 I4] the LOD bias rule */
 
 /* [retro3dfx] Glide state shadow cache.
  *
@@ -68,6 +69,10 @@ static struct {
     * multitexture cut per-pixel fill by 65% but added ~22ms of fixed
     * per-frame CPU, which is where it went. */
    struct { FxU32 rf, rfac, af, afac, rinv, ainv; } sh_tcomb[2];
+   /* [retro3dfx 0.1.106 I4] the LOD bias each TMU was given last, as float
+    * bits (fxlodbias.h fxlb_changed; fxSetupLodBias) - 32 bits, the width of
+    * a float, which FxU32 (unsigned long) is not on every host */
+   unsigned int sh_lodbias[2];
 } fxShadow;
 
 /* [retro3dfx] FX_PROFILE=1 per-frame instrumentation.
@@ -910,6 +915,30 @@ fxForcedLodBias(fxMesaContext fxMesa)
    return (fxMesa && fxMesa->fsaa > 1) ? fxaalb_cur : 0.0f;
 }
 
+/* [retro3dfx 0.1.106 I4] Give a TMU the LOD bias of the GL texture unit whose
+ * texture it samples - the one rule (fxlodbias.h fxlb_pick) every setup path
+ * uses: the application's own GL_TEXTURE_LOD_BIAS_EXT on that unit once it
+ * set one (fxDDTexEnv), else the forced bias, else Glide's default 0.5 (the
+ * value every TMU holds after the board open, so in a context where nothing
+ * asks for a bias every write puts back the value already there). Shadowed
+ * like the other TMU state: a TMU given the same value last is not written
+ * again (fxSetupShadowReset drops it after a board open or grGlideSetState,
+ * and nothing else in the ICD writes a TMU's bias). */
+static void
+fxSetupLodBias(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+{
+   GLcontext *ctx = fxMesa->glCtx;
+   const int app_set = unit < 2 && fxMesa->lodBiasSet[unit];
+   const float bias = fxlb_pick(app_set,
+                                app_set ? ctx->Texture.Unit[unit].LodBias : 0.0f,
+                                fxForcedLodBias(fxMesa),
+                                (float) ctx->Const.MaxTextureLodBias);
+
+   if (tmu < 2 && !fxlb_changed(&fxShadow.sh_lodbias[tmu], bias))
+      return;
+   grTexLodBiasValue(tmu, bias);
+}
+
 static void
 fxTexValidate(GLcontext * ctx, struct gl_texture_object *tObj)
 {
@@ -1366,7 +1395,8 @@ fxGetTexSetConfiguration(GLcontext * ctx,
 /************************* Single Texture Set ***************************/
 
 static void
-fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
+fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj,
+                        GLuint unit)   /* [retro3dfx 0.1.106 I4] the GL unit tObj is bound to */
 {
    tfxTexInfo *ti = fxTMGetTexInfo(tObj);
    int tmu;
@@ -1431,17 +1461,14 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
        * bilinear + nearest-mip path), and it cost the Voodoo 5 6000 fill: an
        * A/B/A on .124 (4 chips, 1024x768x32, vsync off, 2026-12-06) read RtCW
        * 52.5 / 63.6 / 52.2 fps and Quake III 94.0 / 97.5 / 94.1 with -0.5 / 0 /
-       * -0.5. 0 is also the spec's mip choice, so the game's own textures
-       * shimmer less, and an application's GL_TEXTURE_LOD_BIAS_EXT (fxDDTexEnv)
-       * is no longer overwritten at every texture setup. FX_LOD_BIAS=<value>
-       * still forces one, for whoever wants the old sharpening. */
-      {
-         float fx_default_lodbias = fxForcedLodBias(fxMesa);
-         if (fx_default_lodbias != 0.0f) {
-            grTexLodBiasValue(GR_TMU0, fx_default_lodbias);
-            grTexLodBiasValue(GR_TMU1, fx_default_lodbias);
-         }
-      }
+       * -0.5. FX_LOD_BIAS=<value> still forces one, for whoever wants the old
+       * sharpening.
+       * [retro3dfx 0.1.106 I4] Both TMUs hold this one texture: both get its
+       * unit's bias by the one rule (fxSetupLodBias) - the application's own
+       * bias wins over a forced one, which up to 0.1.105 overwrote it here at
+       * every setup. */
+      fxSetupLodBias(fxMesa, GR_TMU0, unit);
+      fxSetupLodBias(fxMesa, GR_TMU1, unit);
 
       grTexSource(GR_TMU0, ti->tm[FX_TMU0]->startAddr,
 			    GR_MIPMAPLEVELMASK_ODD, &(ti->info));
@@ -1478,12 +1505,9 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
       grTexMipMapMode(tmu, ti->mmMode, FXFALSE);
 
       /* [retro3dfx opt/lod-bias] the forced bias on the active TMU, OFF by
-       * default since 0.1.86 (see the double-TMU block above for why). */
-      {
-         float fx_default_lodbias1 = fxForcedLodBias(fxMesa);
-         if (fx_default_lodbias1 != 0.0f)
-            grTexLodBiasValue(tmu, fx_default_lodbias1);
-      }
+       * default since 0.1.86 (see the split block above for why).
+       * [retro3dfx 0.1.106 I4] by the one rule, as the split block */
+      fxSetupLodBias(fxMesa, tmu, unit);
 
       grTexSource(tmu, ti->tm[tmu]->startAddr, GR_MIPMAPLEVELMASK_BOTH, &(ti->info));
    }
@@ -1585,7 +1609,7 @@ fxSetupTextureSingleTMU_NoLock(GLcontext * ctx, GLuint textureset)
 
    fxTexValidate(ctx, tObj);
 
-   fxSetupSingleTMU_NoLock(fxMesa, tObj);
+   fxSetupSingleTMU_NoLock(fxMesa, tObj, textureset);
 
    if (ti->whichTMU == FX_TMU_BOTH)
       tmu = FX_TMU0;
@@ -1798,7 +1822,8 @@ fxSetupTextureSingleTMU(GLcontext * ctx, GLuint textureset)
 static void
 fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
 			struct gl_texture_object *tObj0,
-			struct gl_texture_object *tObj1)
+			struct gl_texture_object *tObj1,
+			GLuint unit0, GLuint unit1)   /* [retro3dfx 0.1.106 I4] the GL units tObj0 and tObj1 are bound to */
 {
 #define T0_NOT_IN_TMU  0x01
 #define T1_NOT_IN_TMU  0x02
@@ -1933,12 +1958,17 @@ fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
    grTexClampMode(tmu0, ti0->sClamp, ti0->tClamp);
    grTexFilterMode(tmu0, ti0->minFilt, ti0->maxFilt);
    grTexMipMapMode(tmu0, ti0->mmMode, FXFALSE);
+   /* [retro3dfx 0.1.106 I4] each TMU its own unit's bias, by the rule the
+    * single-texture setup uses. Up to 0.1.105 this path wrote none: a
+    * multitextured pass kept whatever the last write had left. */
+   fxSetupLodBias(fxMesa, tmu0, unit0);
 
    grTexSource(tmu1, ti1->tm[tmu1]->startAddr,
 			 GR_MIPMAPLEVELMASK_BOTH, &(ti1->info));
    grTexClampMode(tmu1, ti1->sClamp, ti1->tClamp);
    grTexFilterMode(tmu1, ti1->minFilt, ti1->maxFilt);
    grTexMipMapMode(tmu1, ti1->mmMode, FXFALSE);
+   fxSetupLodBias(fxMesa, tmu1, unit1);
 
 #undef T0_NOT_IN_TMU
 #undef T1_NOT_IN_TMU
@@ -1972,7 +2002,7 @@ fxSetupTextureDoubleTMU_NoLock(GLcontext * ctx)
    ti1 = fxTMGetTexInfo(tObj1);
    fxTexValidate(ctx, tObj1);
 
-   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1);
+   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1, 1, 0);   /* tObj0 = unit 1's, tObj1 = unit 0's */
 
    unitsmode = fxGetTexSetConfiguration(ctx, tObj0, tObj1);
 

@@ -560,6 +560,10 @@ struct tfxMesaContext
    GLboolean haveZBuffer;
    GLboolean haveDoubleBuffer;
    GLboolean haveGlobalPaletteTexture;
+   /* [retro3dfx 0.1.106 I4] lodBiasSet[u]: the application has set a
+    * GL_TEXTURE_LOD_BIAS_EXT on texture unit u in this context (fxDDTexEnv);
+    * from then on that unit's own bias is the one its TMU gets (fxlodbias.h) */
+   GLboolean lodBiasSet[2];
 
    /* [retro3dfx 0.1.93] DOOM 3-class emulation (fxdoom3.h). d3state is what
     * fx_check_IsInHardware decided for the current state: FXD3S_NONE, a DOT3
