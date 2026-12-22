@@ -315,17 +315,28 @@ fxnv_clampf(float v)
    return v;
 }
 
-/* NUM_GENERAL_COMBINERS_NV from a float: rounded to the nearest integer (GL's
- * rule for an integer state given as a float); -1 for a NaN, an infinity or a
- * value out of range, which the caller rejects */
+/* NUM_GENERAL_COMBINERS_NV from a float: rounded to the nearest integer, a
+ * half away from zero (GL's rule for an integer state given as a float); -1
+ * for a NaN, an infinity or a value out of range, which the caller rejects.
+ * The rounding is decided on the float itself: (int) (v + 0.5f) took
+ * 0.49999997 (0x1.fffffep-2, nearest integer 0) to 1, because the float add
+ * itself rounds up to 1.0. v - (int) v is exact, so the test below is too. */
 static __inline int
 fxnv_round_count(float v)
 {
+   int n;
    if ((fxnv_fbits(v) & 0x7F800000u) == 0x7F800000u)
       return -1;
    if (v <= -1000.0f || v >= 1000.0f)
       return -1;
-   return v >= 0.0f ? (int) (v + 0.5f) : -(int) (-v + 0.5f);
+   n = (int) v;                 /* towards zero */
+   if (v >= 0.0f) {
+      if (v - (float) n >= 0.5f)
+         n++;
+   }
+   else if ((float) n - v >= 0.5f)
+      n--;
+   return n;
 }
 
 /* ---- the setters ------------------------------------------------------------ */
