@@ -108,6 +108,20 @@ static const char *const rgl_caps[] = {
    "RETROGL_CAP:RETROGL_UBCOLOR=0",
    "RETROGL_CAP:RETROGL_UBCOLOR=1",
    "RETROGL_DEFAULT:RETROGL_UBCOLOR=1",
+   /* main/texround16.h (0.1.105): on by default; 0 = 0.1.104's truncation */
+   "RETROGL_CAP:RETROGL_TEXROUND=0",
+   "RETROGL_CAP:RETROGL_TEXROUND=1",
+   "RETROGL_DEFAULT:RETROGL_TEXROUND=1",
+   /* fxd3psse.h (0.1.105): on by default where CPUID reports SSE and MMX (the
+    * integer builders otherwise); 0 = 0.1.104's integer builders */
+   "RETROGL_CAP:RETROGL_D3PALSSE=0",
+   "RETROGL_CAP:RETROGL_D3PALSSE=1",
+   "RETROGL_DEFAULT:RETROGL_D3PALSSE=1",
+   /* tnl/t_array_api.c RETROGL_COMPACT2 (0.1.105): on by default; 0 = 0.1.104's
+    * compaction passes (RETROGL_TNL_COMPACT=0 still turns the compaction off) */
+   "RETROGL_CAP:RETROGL_COMPACT2=0",
+   "RETROGL_CAP:RETROGL_COMPACT2=1",
+   "RETROGL_DEFAULT:RETROGL_COMPACT2=1",
    0
 };
 
