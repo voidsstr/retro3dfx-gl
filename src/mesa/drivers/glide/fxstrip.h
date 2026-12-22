@@ -199,20 +199,29 @@ fxstrip_build(const unsigned *tri, int n, int min_len, int max_count,
  *    three by y and computes from the top one, so only a y TIE lets the order
  *    matter; it replaces the oldest slot (strip) or the second oldest (fan)
  *    and toggles the cull ping-pong after every triangle.
- * The two disagree, and how the VSA-100 orders its slots is unmeasured
+ *  - 3dfx's own C model of the VSA-100 (retro-3dfx, 3dfx Driver Code/H5/CSIM,
+ *    read for guidance only) sorts the three by y for the edges and the
+ *    start values (SETUP.C sstTriangleSetup), but computes the area, the
+ *    culls and the gradients from the slots as held (dAB = v0 - v1,
+ *    dBC = v1 - v2), so its result depends on the slot order - a swap of
+ *    the last two included. A fan keeps v[0] and is never ping-ponged (GO.C).
+ * They disagree, and how the VSA-100 orders its slots is unmeasured
  * (retro-3dfx FINDINGS, 2026-12-20). No ROTATION of a triangle is therefore
  * known to be exact, and the default sends no strip.
  *
- * WHAT BOTH MODELS DRAW EXACTLY: a FAN whose triangles are the list's own
+ * WHAT EVERY MODEL DRAWS EXACTLY: a FAN whose triangles are the list's own
  * triples. A fan keeps its first vertex and moves the other two (Voodoo2
  * spec r1.16, 5.70: "only the last 2 get modified"). For list triangles
- * (p, a, b), (p, b, c), (p, c, d) ... MAME sees exactly the list's triples
- * (and does not ping-pong a fan); 86Box sees every odd one with its last two
- * vertices swapped and ping-pongs its cull back - the same three vertices,
- * so the same y sort, so the same setup, unless two of them tie in y. Even
- * 86Box's slots under MAME's arithmetic would be exact: with the first vertex
- * held, swapping the other two only swaps each pair of products, so every
- * numerator and the divisor change sign together, exactly.
+ * (p, a, b), (p, b, c), (p, c, d) ... MAME and the C model see exactly the
+ * list's triples in the list's slots (and do not ping-pong a fan): the same
+ * input, so the same result, whatever their arithmetic. 86Box sees every odd
+ * one with its last two vertices swapped and ping-pongs its cull back - the
+ * same three vertices, so the same y sort, so the same setup, unless two of
+ * them tie in y. So exactness rests on identical slots (and 86Box's sort),
+ * not on order independence: 86Box's slots would be exact under MAME's
+ * arithmetic too (with the first vertex held, swapping the other two only
+ * swaps each pair of products, so every numerator and the divisor change
+ * sign together, exactly), but not under the C model's.
  * The first triangle of a fan reaches the setup through the same begin /
  * draw / draw as a list triangle (Glide's list packet begins at every third
  * vertex, gxdraw.c _grDrawTriangleList). A strip is never order-preserving:
@@ -355,7 +364,12 @@ fxstrip_ytie(const float *xy, int stride, const unsigned *t)
  *    2e (|dxAB| + |dyAB| + |dxBC| + |dyBC|) + 8e^2       (e = FXSTRIP_SNAP)
  * - what a snap of every coordinate by up to e, so of every difference by up
  * to 2e, could change - plus FXSTRIP_AREA_REL of its two products (another
- * evaluation order in single precision). 0 when not. */
+ * evaluation order in single precision). 0 when not. The snap bound is exact
+ * arithmetic's; the margin also covers this test's own rounding: products
+ * past 2^19 are rounded to 1/16 or coarser, enough to carry a triangle that
+ * one snap zeroes past the bound alone (a host search, 2026-12-21, found
+ * none inside 1600x1200 and a few inside 2048x1536; retro-agent's
+ * tests/native/test_icd_xstrips.c holds one). */
 static __inline int
 fxstrip_area_ok(const float *xy, int stride, const unsigned *t)
 {
