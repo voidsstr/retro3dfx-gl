@@ -531,6 +531,13 @@ fxDoom3ReadSwitches(void)
       extern int tnl_compact_mode;
       tnl_compact_mode = fxdm_onoff(getenv("RETROGL_TNL_COMPACT"), &fxtnlc_known);
    }
+   /* [retro3dfx 0.1.105 candidate] tnl/t_array_api.c RETROGL_COMPACT2: that
+    * compaction in fewer passes over memory, the same draws byte for byte. On
+    * by default; 0 or an off word = 0.1.104's passes */
+   {
+      extern int tnl_compact2_mode;
+      tnl_compact2_mode = fxdm_onoff(getenv("RETROGL_COMPACT2"), &fxtnlc2_known);
+   }
    /* [retro3dfx 0.1.94] tnl/t_reuse.h: the transformed positions of one draw
     * reused by the next draw of the same vertices with the same transform;
     * "doom3" keys only inside RETROGL_EMULATE's scope (read above) */
@@ -547,6 +554,7 @@ fxDoom3ReadSwitches(void)
    fxvbo_offered = tnlv_vbo_advertised(fxvbo_cfg, fxem_scope);
 }
 int fxtnlc_known = 1;
+int fxtnlc2_known = 1;  /* [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2 held a known word */
 int fxtnlr_known = 1;   /* [retro3dfx 0.1.94] RETROGL_TNL_REUSE held a known word */
 int fxtnlr_cfg = TNLR_OFF;   /* [retro3dfx 0.1.94] its value (TNLR_*), before the scope */
 int fxvbo_known = 1;    /* [retro3dfx 0.1.95] RETROGL_VBO held a known word */

@@ -812,9 +812,11 @@ tnlc_draw(GLcontext *ctx, GLenum mode, GLuint nverts, GLsizei count, GLuint *elt
       *a[k] = saved[k];
 }
 
-/* GL_TRUE when it drew the elements; GL_FALSE = the caller takes 0.1.92's path */
+/* GL_TRUE when it drew the elements; GL_FALSE = the caller takes 0.1.92's path.
+ * [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2=0 runs this, 0.1.104's code
+ * unchanged but for its name (tnl_compact_drawelements, below, chooses) */
 static GLboolean
-tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuint *ind)
+tnl_compact_drawelements_0104(GLcontext *ctx, GLenum mode, GLsizei count, const GLuint *ind)
 {
    struct gl_client_array *a[TNLC_NARR];
    struct gl_client_array saved[TNLC_NARR];
@@ -968,6 +970,371 @@ tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuin
    }
    return GL_TRUE;
 }
+
+
+/* =====================================================================
+ * [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2: the compaction above in
+ * fewer passes over memory. On .124 DOOM 3's timedemo spent 8.05 % of its
+ * samples in tnl_compact_drawelements, about 140 cycles an index (retro-agent
+ * voodoo-cleanroom/vcr-kmd/evidence/perf_1221/d3stk): the min/max pass, the
+ * unique-vertex pass, the gather's second numbering pass, a gather loop per
+ * array, and all 15 arrays saved and put back around every draw. This does the
+ * same work - the same decisions on the same numbers, and the same draws
+ * handed to _tnl_draw_range_elements byte for byte:
+ *   - ONE pass over the indices finds the smallest and largest index and the
+ *     unique vertices, and numbers those in first-occurrence order (map, src,
+ *     elts) for a gather drawn in one chunk; 0.1.104 read the list twice for
+ *     the numbers and a third time to number a gather's chunk;
+ *   - the map grows only when an index is past it - with 0.1.104's grow, the
+ *     same size at the same draw, and its 4M-vertex limit - and the pass then
+ *     runs again on the grown map; it numbers only into scratch that already
+ *     holds the list, so every grow stays where 0.1.104 makes it;
+ *   - a gather in several chunks (GL_TRIANGLES past the vertex-buffer size)
+ *     numbers chunk by chunk as 0.1.104 did;
+ *   - the gather copies every enabled array a block of 32 vertices at a time,
+ *     the next block's source vertices prefetched while this one copies, with
+ *     0.1.94's inline copies for 4/8/12/16 bytes (0.1.104 walked the source
+ *     list once per array);
+ *   - only the enabled arrays are saved and put back - nothing a draw runs
+ *     writes ctx->Array, so the disabled ones never change - and a gather in
+ *     several chunks swaps them in once and puts them back once.
+ * 0 or an off word: tnl_compact_drawelements_0104, 0.1.104's code.
+ * ===================================================================== */
+int tnl_compact2_mode = -1;     /* set by the driver (fx: RETROGL_COMPACT2, read with
+                                 * its other switches at the first board open); 0 =
+                                 * 0.1.104's passes, anything else these - a driver
+                                 * that never sets it gets these */
+unsigned long long tnl_compact2_n[3];   /* gathers drawn from the one pass's numbering,
+                                         * gathers numbered chunk by chunk, passes run
+                                         * again after the map grew */
+
+#define TNLC_VMAX (1u << 22)    /* 4M vertices: not a sane index (0.1.104's limit) */
+#define TNLC_BLK 32             /* vertices a gather block copies, array by array */
+#if defined(__GNUC__)
+#define TNLC_PREFETCH(addr) __builtin_prefetch((const void *) (addr))
+/* tnlc_prefetch is inlined where it is called, always: GCC 13 - the ICD's
+ * compiler - finds a function that only prefetches free of side effects (its
+ * mod/ref analysis) and deletes every call to it, so the first build of this
+ * gather carried no prefetch instruction at all */
+#define TNLC_ALWAYS_INLINE __inline__ __attribute__((always_inline))
+#else
+#define TNLC_PREFETCH(addr) ((void) 0)
+#define TNLC_ALWAYS_INLINE
+#endif
+
+/* one enabled array of a gather: its vertex 0, its scratch, its sizes */
+struct tnlc_garr {
+   const GLubyte *base;
+   GLubyte *dst;
+   GLuint esz, sb;
+};
+
+/* a prefetch stream: enabled arrays with one source stride that lie within
+ * one vertex of each other (an interleaved vertex), from the first byte of
+ * vertex 0 (lo) to its last (lo + span) */
+struct tnlc_gpf {
+   unsigned long lo;
+   GLuint span, sb;
+};
+
+static void
+tnlc_stream(struct tnlc_gpf *pf, GLuint *npf, const GLubyte *base, GLuint esz, GLuint sb)
+{
+   const unsigned long lo = (unsigned long) base, hi = lo + esz - 1;
+   GLuint s;
+   if (!sb || !esz)
+      return;                   /* one vertex for every index: nothing to fetch ahead */
+   for (s = 0; s < *npf; s++) {
+      if (pf[s].sb == sb) {
+         const unsigned long slo = pf[s].lo, shi = slo + pf[s].span;
+         const unsigned long nlo = lo < slo ? lo : slo, nhi = hi > shi ? hi : shi;
+         if (nhi - nlo < sb) {  /* one vertex holds both */
+            pf[s].lo = nlo;
+            pf[s].span = (GLuint) (nhi - nlo);
+            return;
+         }
+      }
+   }
+   pf[*npf].lo = lo;
+   pf[*npf].span = esz - 1;
+   pf[*npf].sb = sb;
+   (*npf)++;
+}
+
+/* the source vertices src[j0 .. j1) of every stream, ahead of their copies
+ * (a prefetch never faults, and every address is a vertex the draw reads) */
+static TNLC_ALWAYS_INLINE void
+tnlc_prefetch(const struct tnlc_gpf *pf, GLuint npf, const GLuint *src, GLuint j0, GLuint j1)
+{
+   GLuint s, j;
+   for (s = 0; s < npf; s++) {
+      const unsigned long lo = pf[s].lo, sb = pf[s].sb, span = pf[s].span;
+      for (j = j0; j < j1; j++) {
+         const unsigned long p = lo + (unsigned long) src[j] * sb;
+         TNLC_PREFETCH(p);
+         TNLC_PREFETCH(p + span);
+      }
+   }
+}
+
+/* the nv vertices src[] names, of every enabled array, into its scratch:
+ * the bytes 0.1.104's per-array loops copied, in blocks of TNLC_BLK */
+static void
+tnlc_gather2(const struct tnlc_garr *g, GLuint ng, const struct tnlc_gpf *pf, GLuint npf,
+             const GLuint *src, GLuint nv)
+{
+   GLuint j0, j1, k, j;
+
+   tnlc_prefetch(pf, npf, src, 0, nv < TNLC_BLK ? nv : TNLC_BLK);
+   for (j0 = 0; j0 < nv; j0 = j1) {
+      j1 = nv - j0 > TNLC_BLK ? j0 + TNLC_BLK : nv;
+      if (j1 < nv)
+         tnlc_prefetch(pf, npf, src, j1, nv - j1 > TNLC_BLK ? j1 + TNLC_BLK : nv);
+      for (k = 0; k < ng; k++) {
+         const GLubyte *const base = g[k].base;
+         GLubyte *const dst = g[k].dst;
+         const GLuint esz = g[k].esz, sb = g[k].sb;
+#define TNLC_GATHER2(N) \
+         for (j = j0; j < j1; j++) \
+            __builtin_memcpy(dst + j * (N), base + (GLsizeiptr) src[j] * sb, (N))
+         switch (esz) {
+         case 4:  TNLC_GATHER2(4);  break;   /* 4ub colour, 1f fog */
+         case 8:  TNLC_GATHER2(8);  break;   /* 2f texcoord */
+         case 12: TNLC_GATHER2(12); break;   /* 3f position, normal, texcoord */
+         case 16: TNLC_GATHER2(16); break;   /* 4f position (shadow volumes), colour */
+         default:
+            for (j = j0; j < j1; j++)
+               _mesa_memcpy(dst + j * esz, base + (GLsizeiptr) src[j] * sb, esz);
+            break;
+         }
+#undef TNLC_GATHER2
+      }
+   }
+}
+
+/* the enabled arrays as they were before the draw */
+static void
+tnlc_put_back(struct gl_client_array **ea, const struct gl_client_array *saved, GLuint ne)
+{
+   GLuint e;
+   for (e = 0; e < ne; e++)
+      *ea[e] = saved[e];
+}
+
+/* a new generation for the stamps; wrapped: cleared once, as 0.1.104 does */
+static GLuint
+tnlc_next_gen(void)
+{
+   GLuint i;
+   if (++tnlc.gen == 0) {
+      for (i = 0; i < tnlc.mapsize; i++)
+         tnlc.stamp[i] = 0;
+      tnlc.gen = 1;
+   }
+   return tnlc.gen;
+}
+
+/* RETROGL_COMPACT2: tnl_compact_drawelements_0104's answer and draws, in
+ * fewer passes (above) */
+static GLboolean
+tnl_compact2_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuint *ind)
+{
+   struct gl_client_array *a[TNLC_NARR], *ea[TNLC_NARR];
+   struct gl_client_array saved[TNLC_NARR];   /* saved[e] = *ea[e]; e = 0 is the position */
+   GLuint ek[TNLC_NARR];                      /* ea[e] is tnlc_arrays' a[ek[e]] */
+   GLuint na, ne, k, e, i, n, minv, maxv, uniq, range, gen, vlim;
+   GLboolean numbered;
+   const GLuint lim = ctx->Const.MaxArrayLockSize;
+
+   if (tnl_compact_mode == 0 || count <= 0 || ctx->VertexProgram._Enabled
+       || ctx->Array.LockCount || !ctx->Array.Vertex.Enabled)
+      return GL_FALSE;
+   n = (GLuint) count;
+
+   /* The one pass also numbers the vertices for a gather drawn in one chunk
+    * (0.1.104's chunks: whole triangles under the vertex-buffer size for
+    * GL_TRIANGLES, one chunk for any other mode) - when the scratch already
+    * holds the list, so no grow moves: a draw that takes another way leaves
+    * only numbers nobody reads, under a stamp generation no later pass uses. */
+   numbered = (mode != GL_TRIANGLES || n <= (lim / 3) * 3)
+              && n <= tnlc.eltsize && n <= tnlc.srcsize;
+   for (;;) {
+      GLuint *const stamp = tnlc.stamp;
+      gen = tnlc_next_gen();
+      vlim = tnlc.mapsize < TNLC_VMAX ? tnlc.mapsize : TNLC_VMAX;
+      minv = ~0u;
+      maxv = 0;
+      uniq = 0;
+      if (numbered) {
+         GLuint *const map = tnlc.map, *const src = tnlc.src, *const elts = tnlc.elts;
+         for (i = 0; i < n; i++) {
+            const GLuint v = ind[i];
+            if (v >= vlim)
+               break;
+            if (v < minv) minv = v;
+            if (v > maxv) maxv = v;
+            if (stamp[v] != gen) {
+               stamp[v] = gen;
+               map[v] = uniq;
+               src[uniq++] = v;
+            }
+            elts[i] = map[v];
+         }
+      }
+      else {
+         for (i = 0; i < n; i++) {
+            const GLuint v = ind[i];
+            if (v >= vlim)
+               break;
+            if (v < minv) minv = v;
+            if (v > maxv) maxv = v;
+            if (stamp[v] != gen) {
+               stamp[v] = gen;
+               uniq++;
+            }
+         }
+      }
+      if (i == n)
+         break;
+      /* an index past the map, or past 4M: 0.1.104's limit and grow (its
+       * size for the largest index), then the pass again on the grown map */
+      minv = ~0u;
+      maxv = 0;
+      for (i = 0; i < n; i++) {
+         const GLuint v = ind[i];
+         if (v < minv) minv = v;
+         if (v > maxv) maxv = v;
+      }
+      if (maxv >= TNLC_VMAX)
+         return GL_FALSE;
+      if (!tnlc_grow_map(maxv + 1))
+         return GL_FALSE;
+      tnl_compact2_n[2]++;
+   }
+   range = maxv - minv + 1;
+
+   /* Mesa's own zero-based path when it applies and is dense */
+   if (maxv < lim && maxv < n && maxv + 1 <= uniq + uniq / 4) {
+      tnl_compact_n[0]++;
+      _tnl_draw_range_elements(ctx, mode, maxv + 1, count, (GLuint *) ind,
+                               &ctx->Array.Vertex, 0, NULL);
+      return GL_TRUE;
+   }
+
+   na = tnlc_arrays(ctx, a);
+   for (ne = 0, k = 0; k < na; k++) {
+      if (!a[k]->Enabled)
+         continue;
+      if (!tnlc_type_size(a[k]->Type))
+         return GL_FALSE;
+      ea[ne] = a[k];
+      ek[ne] = k;
+      saved[ne] = *a[k];
+      ne++;
+   }
+   if (!tnlc_grow(&tnlc.elts, &tnlc.eltsize, n))
+      return GL_FALSE;
+
+   /* REBASE: dense and small enough - point every array at vertex minv */
+   if (range <= lim && range <= uniq + uniq / 4) {
+      GLuint *const elts = tnlc.elts;
+      for (i = 0; i < n; i++)
+         elts[i] = ind[i] - minv;
+      for (e = 0; e < ne; e++) {
+         ea[e]->Ptr = ADD_POINTERS(ea[e]->BufferObj->Data, ea[e]->Ptr)
+                    + (GLsizeiptr) minv * ea[e]->StrideB;
+         ea[e]->BufferObj = ctx->Array.NullBufferObj;
+      }
+      tnl_compact_n[1]++;
+      tnl_compact_idx += n;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
+      _tnl_draw_range_elements(ctx, mode, range, count, elts, &saved[0], minv, NULL);
+      tnlc_put_back(ea, saved, ne);
+      return GL_TRUE;
+   }
+
+   /* GATHER: whole triangles per chunk, under the vertex-buffer size; any
+    * other mode only when its unique vertices fit one chunk */
+   if (mode != GL_TRIANGLES && uniq > lim)
+      return GL_FALSE;
+   {
+      const GLuint step = (mode == GL_TRIANGLES) ? (lim / 3) * 3 : n;
+      struct tnlc_garr g[TNLC_NARR];
+      struct tnlc_gpf pf[TNLC_NARR];
+      GLuint npf = 0;
+      if (!tnlc_grow(&tnlc.src, &tnlc.srcsize, lim))
+         return GL_FALSE;
+      for (e = 0; e < ne; e++) {
+         const GLuint kk = ek[e];
+         const GLuint esz = saved[e].Size * tnlc_type_size(saved[e].Type);
+         if (tnlc.datasize[kk] < esz * lim) {
+            GLubyte *q = (GLubyte *) tnlc_realloc(tnlc.data[kk], tnlc.datasize[kk], esz * lim);
+            if (!q)
+               return GL_FALSE;
+            tnlc.data[kk] = q;
+            tnlc.datasize[kk] = esz * lim;
+         }
+      }
+      tnl_compact_n[2]++;
+      tnl_compact_idx += n;
+      tnl_compact_uniq += uniq;
+      tnl_compact_range += range;
+      for (e = 0; e < ne; e++) {
+         g[e].base = ADD_POINTERS(saved[e].BufferObj->Data, saved[e].Ptr);
+         g[e].dst = tnlc.data[ek[e]];
+         g[e].esz = saved[e].Size * tnlc_type_size(saved[e].Type);
+         g[e].sb = (GLuint) saved[e].StrideB;
+         tnlc_stream(pf, &npf, g[e].base, g[e].esz, g[e].sb);
+         ea[e]->Ptr = g[e].dst;
+         ea[e]->Stride = g[e].esz;
+         ea[e]->StrideB = g[e].esz;
+         ea[e]->BufferObj = ctx->Array.NullBufferObj;
+      }
+      if (numbered) {
+         /* one chunk, numbered by the one pass */
+         tnlc_gather2(g, ne, pf, npf, tnlc.src, uniq);
+         tnl_compact_n[4]++;
+         tnl_compact2_n[0]++;
+         _tnl_draw_range_elements(ctx, mode, uniq, count, tnlc.elts, &saved[0], 0, tnlc.src);
+      }
+      else {
+         GLuint first;
+         tnl_compact2_n[1]++;
+         for (first = 0; first < n; first += step) {
+            const GLuint m = n - first < step ? n - first : step;
+            GLuint *const stamp = tnlc.stamp, *const map = tnlc.map;
+            GLuint *const src = tnlc.src, *const elts = tnlc.elts;
+            GLuint nv = 0;
+            gen = tnlc_next_gen();
+            for (i = 0; i < m; i++) {
+               const GLuint v = ind[first + i];
+               if (stamp[v] != gen) {
+                  stamp[v] = gen;
+                  map[v] = nv;
+                  src[nv++] = v;
+               }
+               elts[i] = map[v];
+            }
+            tnlc_gather2(g, ne, pf, npf, src, nv);
+            tnl_compact_n[4]++;
+            _tnl_draw_range_elements(ctx, mode, nv, (GLsizei) m, elts, &saved[0], 0, src);
+         }
+      }
+      tnlc_put_back(ea, saved, ne);
+   }
+   return GL_TRUE;
+}
+
+/* GL_TRUE when it drew the elements; GL_FALSE = the caller takes 0.1.92's path */
+static GLboolean
+tnl_compact_drawelements(GLcontext *ctx, GLenum mode, GLsizei count, const GLuint *ind)
+{
+   if (tnl_compact2_mode == 0)
+      return tnl_compact_drawelements_0104(ctx, mode, count, ind);
+   return tnl_compact2_drawelements(ctx, mode, count, ind);
+}
+
 
 
 /**
