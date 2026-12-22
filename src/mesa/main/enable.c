@@ -988,6 +988,17 @@ void _mesa_set_enable( GLcontext *ctx, GLenum cap, GLboolean state )
          ctx->VertexProgram.CallbackEnabled = state;
          break;
 
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c).
+       * While the extension is off this raises exactly what the default
+       * below raises - INVALID_ENUM, "glEnable(0x8522)" - as 0.1.105 did. */
+      case GL_REGISTER_COMBINERS_NV:
+         CHECK_EXTENSION(NV_register_combiners, cap);
+         if (!fxnv_set_enable(&ctx->NVCombine, state, 0))
+            return;
+         FLUSH_VERTICES(ctx, _NEW_TEXTURE);
+         (void) fxnv_set_enable(&ctx->NVCombine, state, 1);
+         break;
+
       default:
          _mesa_error(ctx, GL_INVALID_ENUM,
                      "%s(0x%x)", state ? "glEnable" : "glDisable", cap);
@@ -1407,6 +1418,15 @@ _mesa_IsEnabled( GLenum cap )
       case GL_STENCIL_TEST_TWO_SIDE_EXT:
          CHECK_EXTENSION(EXT_stencil_two_side);
          return ctx->Stencil.TestTwoSide;
+
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10]: off, the default's
+       * own error and text, as 0.1.105 raised them */
+      case GL_REGISTER_COMBINERS_NV:
+         if (!ctx->Extensions.NV_register_combiners) {
+            _mesa_error(ctx, GL_INVALID_ENUM, "glIsEnabled(0x%x)", (int) cap);
+            return GL_FALSE;
+         }
+         return ctx->NVCombine.enabled ? GL_TRUE : GL_FALSE;
 
 #if FEATURE_ARB_fragment_program
       case GL_FRAGMENT_PROGRAM_ARB:

@@ -50,6 +50,11 @@
 #include "math/m_xform.h"
 
 
+/* [retro3dfx 0.1.107-nv10] the node that holds GL_NV_register_combiners'
+ * state for GL_TEXTURE_BIT: a private kind, which no GL attribute bit is */
+#define ATTRIB_NV_COMBINERS 0x40000000
+
+
 /*
  * Allocate a new attribute state node.  These nodes have a
  * "kind" value and a pointer to a struct of state data.
@@ -191,6 +196,7 @@ _mesa_PushAttrib(GLbitfield mask)
       attr->Scissor = ctx->Scissor.Enabled;
       attr->Stencil = ctx->Stencil.Enabled;
       attr->StencilTwoSide = ctx->Stencil.TestTwoSide;   /* [retro3dfx 0.1.94] */
+      attr->RegisterCombiners = ctx->NVCombine.enabled ? GL_TRUE : GL_FALSE;   /* [retro3dfx 0.1.107-nv10] */
       attr->MultisampleEnabled = ctx->Multisample.Enabled;
       attr->SampleAlphaToCoverage = ctx->Multisample.SampleAlphaToCoverage;
       attr->SampleAlphaToOne = ctx->Multisample.SampleAlphaToOne;
@@ -364,6 +370,25 @@ _mesa_PushAttrib(GLbitfield mask)
       newnode->data = attr;
       newnode->next = head;
       head = newnode;
+      /* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners: its whole state
+       * is texture state (the enable also goes with GL_ENABLE_BIT), saved in
+       * a node of its own - only while the extension is on, so a context
+       * without it pushes exactly what 0.1.105 pushed */
+      if (ctx->Extensions.NV_register_combiners) {
+         struct fxnv_state *nv = MALLOC_STRUCT( fxnv_state );
+         newnode = nv ? new_attrib_node( ATTRIB_NV_COMBINERS ) : NULL;
+         if (!newnode) {
+            if (nv)
+               FREE( nv );
+            _mesa_error( ctx, GL_OUT_OF_MEMORY, "glPushAttrib" );
+         }
+         else {
+            *nv = ctx->NVCombine;
+            newnode->data = nv;
+            newnode->next = head;
+            head = newnode;
+         }
+      }
    }
 
    if (mask & GL_TRANSFORM_BIT) {
@@ -524,6 +549,12 @@ pop_enable_group(GLcontext *ctx, const struct gl_enable_attrib *enable)
    if (ctx->Extensions.EXT_stencil_two_side) {
       TEST_AND_UPDATE(ctx->Stencil.TestTwoSide, enable->StencilTwoSide,
                       GL_STENCIL_TEST_TWO_SIDE_EXT);
+   }
+   /* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners: the enable is in the
+    * enable group too */
+   if (ctx->Extensions.NV_register_combiners) {
+      TEST_AND_UPDATE(ctx->NVCombine.enabled ? GL_TRUE : GL_FALSE,
+                      enable->RegisterCombiners, GL_REGISTER_COMBINERS_NV);
    }
    TEST_AND_UPDATE(ctx->Multisample.Enabled, enable->MultisampleEnabled,
                    GL_MULTISAMPLE_ARB);
@@ -1169,6 +1200,18 @@ _mesa_PopAttrib(void)
                ms = (const struct gl_multisample_attrib *) attr->data;
                _mesa_SampleCoverageARB(ms->SampleCoverageValue,
                                        ms->SampleCoverageInvert);
+            }
+            break;
+         case ATTRIB_NV_COMBINERS:
+            /* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners (pushed only
+             * while the extension is on): a real change flushes and bumps the
+             * serial, an unchanged state touches nothing */
+            {
+               const struct fxnv_state *nv = (const struct fxnv_state *) attr->data;
+               if (fxnv_restore(&ctx->NVCombine, nv, 0)) {
+                  FLUSH_VERTICES(ctx, _NEW_TEXTURE);
+                  (void) fxnv_restore(&ctx->NVCombine, nv, 1);
+               }
             }
             break;
 

@@ -47,6 +47,7 @@
 #include "mtypes.h"
 #include "texcompress.h"
 #include "version.h"
+#include "nvcombine.h"	/* [retro3dfx 0.1.107-nv10] GL_NV_register_combiners */
 #include "math/m_matrix.h"
 
 
@@ -1691,6 +1692,27 @@ _mesa_GetBooleanv( GLenum pname, GLboolean *params )
          break;
 #endif
 
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c):
+       * while the extension is off, the default's own error and text below,
+       * as 0.1.105 raised them */
+      case GL_REGISTER_COMBINERS_NV:
+      case GL_NUM_GENERAL_COMBINERS_NV:
+      case GL_COLOR_SUM_CLAMP_NV:
+      case GL_MAX_GENERAL_COMBINERS_NV:
+      case GL_CONSTANT_COLOR0_NV:
+      case GL_CONSTANT_COLOR1_NV:
+         {
+            GLfloat nv[4];
+            GLint nvColor, nvk, nvn = _mesa_nvcombine_get(ctx, pname, nv, &nvColor);
+            if (!nvn) {
+               _mesa_error(ctx, GL_INVALID_ENUM, "glGetBooleanv(pname=0x%x)", pname);
+               break;
+            }
+            for (nvk = 0; nvk < nvn; nvk++)
+               params[nvk] = FLOAT_TO_BOOL(nv[nvk]);
+         }
+         break;
+
       default:
          _mesa_error(ctx, GL_INVALID_ENUM, "glGetBooleanv(pname=0x%x)", pname);
    }
@@ -3253,6 +3275,27 @@ _mesa_GetDoublev( GLenum pname, GLdouble *params )
          break;
 #endif
 
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c):
+       * while the extension is off, the default's own error and text below,
+       * as 0.1.105 raised them */
+      case GL_REGISTER_COMBINERS_NV:
+      case GL_NUM_GENERAL_COMBINERS_NV:
+      case GL_COLOR_SUM_CLAMP_NV:
+      case GL_MAX_GENERAL_COMBINERS_NV:
+      case GL_CONSTANT_COLOR0_NV:
+      case GL_CONSTANT_COLOR1_NV:
+         {
+            GLfloat nv[4];
+            GLint nvColor, nvk, nvn = _mesa_nvcombine_get(ctx, pname, nv, &nvColor);
+            if (!nvn) {
+               _mesa_error(ctx, GL_INVALID_ENUM, "glGetDoublev(pname=0x%x)", pname);
+               break;
+            }
+            for (nvk = 0; nvk < nvn; nvk++)
+               params[nvk] = (GLdouble) nv[nvk];
+         }
+         break;
+
       default:
          _mesa_error(ctx, GL_INVALID_ENUM, "glGetDoublev(pname=0x%x)", pname);
    }
@@ -4790,6 +4833,27 @@ _mesa_GetFloatv( GLenum pname, GLfloat *params )
          *params = (GLfloat) ctx->VertexProgram.CurrentPosition;
          break;
 #endif
+
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c):
+       * while the extension is off, the default's own error and text below,
+       * as 0.1.105 raised them */
+      case GL_REGISTER_COMBINERS_NV:
+      case GL_NUM_GENERAL_COMBINERS_NV:
+      case GL_COLOR_SUM_CLAMP_NV:
+      case GL_MAX_GENERAL_COMBINERS_NV:
+      case GL_CONSTANT_COLOR0_NV:
+      case GL_CONSTANT_COLOR1_NV:
+         {
+            GLfloat nv[4];
+            GLint nvColor, nvk, nvn = _mesa_nvcombine_get(ctx, pname, nv, &nvColor);
+            if (!nvn) {
+               _mesa_error(ctx, GL_INVALID_ENUM, "glGetFloatv(0x%x)", pname);
+               break;
+            }
+            for (nvk = 0; nvk < nvn; nvk++)
+               params[nvk] = nv[nvk];
+         }
+         break;
 
       default:
          _mesa_error(ctx, GL_INVALID_ENUM, "glGetFloatv(0x%x)", pname);
@@ -6366,6 +6430,27 @@ _mesa_GetIntegerv( GLenum pname, GLint *params )
          *params = (GLint) ctx->VertexProgram.CurrentPosition;
          break;
 #endif
+
+      /* GL_NV_register_combiners [retro3dfx 0.1.107-nv10] (main/nvcombine.c):
+       * while the extension is off, the default's own error and text below,
+       * as 0.1.105 raised them */
+      case GL_REGISTER_COMBINERS_NV:
+      case GL_NUM_GENERAL_COMBINERS_NV:
+      case GL_COLOR_SUM_CLAMP_NV:
+      case GL_MAX_GENERAL_COMBINERS_NV:
+      case GL_CONSTANT_COLOR0_NV:
+      case GL_CONSTANT_COLOR1_NV:
+         {
+            GLfloat nv[4];
+            GLint nvColor, nvk, nvn = _mesa_nvcombine_get(ctx, pname, nv, &nvColor);
+            if (!nvn) {
+               _mesa_error(ctx, GL_INVALID_ENUM, "glGetIntegerv(pname=0x%x)", pname);
+               break;
+            }
+            for (nvk = 0; nvk < nvn; nvk++)
+               params[nvk] = nvColor ? FLOAT_TO_INT(nv[nvk]) : (GLint) nv[nvk];   /* a colour maps as one */
+         }
+         break;
 
       default:
          _mesa_error(ctx, GL_INVALID_ENUM, "glGetIntegerv(pname=0x%x)", pname);
