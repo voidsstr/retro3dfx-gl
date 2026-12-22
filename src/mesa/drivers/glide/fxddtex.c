@@ -1850,6 +1850,21 @@ fxtcForceInstall(GLcontext *ctx)
 }
 
 
+/* [retro3dfx 0.1.106 I8] FX_TRACE_TEX, read once. fxDDTexImage2D called
+ * getenv for it at EVERY glTexImage2D (twice for an unsupported format): a
+ * walk of the process environment per upload - every lightmap page, every
+ * cinematic frame Quake II re-uploads whole. Read once per process, as
+ * FX_FULL_TEXSUB (fxDDTexSubImage2D) and FX_LOD_BIAS (fxForcedLodBias) are:
+ * set it before the game starts. */
+static int
+fx_trace_tex(void)
+{
+   static int on = -1;
+   if (on < 0)
+      on = getenv("FX_TRACE_TEX") != NULL;
+   return on;
+}
+
 void
 fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 	       GLint internalFormat, GLint width, GLint height, GLint border,
@@ -1865,7 +1880,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    GLboolean fxtcWas = GL_FALSE;           /* [retro3dfx 0.1.92] force only */
    GLsizei fxtcOldW = 0, fxtcOldH = 0;
 
-   if ((TDFX_DEBUG & VERBOSE_TEXTURE) || getenv("FX_TRACE_TEX")) {
+   if ((TDFX_DEBUG & VERBOSE_TEXTURE) || fx_trace_tex()) {
        fprintf(stderr, "fxDDTexImage2D: id=%d int 0x%x  format 0x%x  type 0x%x  %dx%d border=%d\n",
                        texObj->Name, texImage->IntFormat, format, type,
                        texImage->Width, texImage->Height, border);
@@ -1885,7 +1900,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    }
 
    if (!fxIsTexSupported(target, internalFormat, texImage)) {
-      if (getenv("FX_TRACE_TEX")) {
+      if (fx_trace_tex()) {
          fprintf(stderr, "fxDDTexImage2D: UNSUPPORTED int 0x%x fmt 0x%x type 0x%x %dx%d border=%d\n",
                  internalFormat, format, type, texImage->Width, texImage->Height, border);
          fflush(stderr);
