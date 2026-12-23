@@ -206,9 +206,9 @@ fxnvSetupTexture_NoLock(GLcontext *ctx)
    else {
       /* A paletted, P3/P5: unit 0's texture on TMU1 (upstream), unit 1's on
        * TMU0, as the two-texture Napalm setup puts them (fxSetupDoubleTMU_NoLock
-       * moves them into that order). A: the record says "no DOT3 table" for
-       * the setup, so it restores no global palette (design 5.6: none for an
-       * NV kind) - its own table goes next */
+       * moves them into that order). A alone (fxnvh_owns_unit0): the record says
+       * "no DOT3 table" for the setup, so no global palette goes back - its own
+       * table goes next. P3/P5 keep 0.1.105's restore for a paletted texture */
       const GLboolean inhw = fxMesa->d3palInHw;
       if (fxnvh_owns_unit0(st))
          fxMesa->d3palInHw = GL_FALSE;
