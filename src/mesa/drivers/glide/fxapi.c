@@ -1130,9 +1130,10 @@ fxMesaCreateContext(GLuint win,
             ? "GL_NV_register_combiners not advertised, none of its entry points installed"
               " (0.1.105)"
             : fxnv10_advertise(fxnv10_mode_cur, fxem_scope, nv_cube, nv_dot3)
-            ? "GL_NV_register_combiners ADVERTISED. S1, no classifier yet: a draw under"
-              " combiners that writes R, G or B is dropped, any other is drawn untextured with"
-              " source alpha 0"
+            ? "GL_NV_register_combiners ADVERTISED. S2: every draw under combiners is"
+              " classified and counted (fxnvmatch.h), none is drawn as its program yet: one"
+              " that writes R, G or B is dropped, any other is drawn untextured with source"
+              " alpha 0"
             : !fxem_scope
             ? "GL_NV_register_combiners not advertised (out of scope); its entry points raise"
               " GL_INVALID_OPERATION"
@@ -1628,16 +1629,13 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               fxcm_faces, fxcm_big, fxcm_nulls, fxcm_kinds[1], fxcm_kinds[2], fxcm_kinds[0],
               fxcm_freed, fxcm_skipped, fxd3_resetups,
               fxs2_draws, fxs2_prims, fxs2_soft, fxzb_states, fxzb_inexact);
-   /* [retro3dfx 0.1.107-nv10 candidate] fxnv10.h: only where the extension
-    * was advertised. S1 has no classifier: every draw under combiners took the
-    * defined fallback; soft must read 0 in DOOM 3 */
-   if (fxnv10_adv)
-      rgl_log("nv10 totals: RETROGL_NV10=%s (S1, no classifier) - unknown: %lu combiner "
-              "state(s) drawn with source alpha 0, %lu draw(s) dropped (they write R, G or B); "
-              "soft %lu (software-fallback bits under combiners, converted, never taken; %lu "
-              "of those draws dropped)",
-              fxnv10_mode_name(fxnv10_mode_cur), fxnv_zero, fxnv_unknown, fxnv_soft,
-              fxnv_softdrop);
+   /* [retro3dfx 0.1.107-nv10 candidate] fxnvdraw.c, only where RETROGL_NV10
+    * names a mode: the "nv10 totals" line where the extension was advertised
+    * (per kind, per reason, the first 8 unknown programs, the classifier's
+    * cache, soft - which must read 0 in DOOM 3), the matcher's memory, the
+    * trace to its file */
+   if (fxnv10_installs(fxnv10_mode_cur))
+      fxnvDestroy(fxMesa);
    /* [retro3dfx 0.1.94] fxdoom3.h fxcb_sub_addsigned */
    if (fxcb_soft)
       rgl_log("combine totals: %lu texture-combine state(s) sent to software: GL_ADD_SIGNED "

@@ -2124,6 +2124,8 @@ fxDDInitExtensions(GLcontext * ctx)
          _mesa_enable_extension(ctx, "GL_NV_register_combiners");
          fxnv10_adv = 1;
       }
+      /* S2 (fxnvdraw.c): the matcher, the per-draw counts, RETROGL_NV10_TRACE */
+      fxnvInstall(ctx, ctx->Extensions.NV_register_combiners);
    }
 }
 
@@ -2324,11 +2326,15 @@ fx_check_IsInHardware(GLcontext * ctx)
    /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners (fxnv10.h;
     * ctx->NVCombine.enabled can only be set where RETROGL_NV10 advertised the
     * extension). Under combiners the texture environment is not used, so the
-    * cube/DOT3 classification below does not apply. S1 has no classifier: a
-    * draw that writes R, G or B is dropped; any other is drawn untextured with
-    * source alpha 0 (FXD3S_NV_ZERO), after the frame-buffer tests below and
-    * without the texture tests (fxnv_s1_fallback). */
+    * cube/DOT3 classification below does not apply: the NV matcher takes its
+    * place (S2: fxnvdraw.c fxnvClassify, fxnvmatch.h - the program's kind
+    * under the colour mask, the units it reads, the structural cache). S2
+    * draws nothing new: a draw that writes R, G or B is dropped; any other is
+    * drawn untextured with source alpha 0 (FXD3S_NV_ZERO), after the
+    * frame-buffer tests below and the texture tests with the NV exemptions
+    * (fxnv_s1_fallback); the kind and the reason are counted per draw. */
    if (ctx->NVCombine.enabled) {
+      fxnvClassify(ctx);
       if (fxnv_s1_fallback(ctx->Color.ColorMask[RCOMP], ctx->Color.ColorMask[GCOMP],
                            ctx->Color.ColorMask[BCOMP]) == FXNV_S1_DROP) {
          fxMesa->d3state = FXD3S_SKIP;
@@ -2411,10 +2417,14 @@ fx_check_IsInHardware(GLcontext * ctx)
       return FX_FALLBACK_COLORMASK;
    }
 
-   /* [retro3dfx 0.1.107-nv10 candidate] a combiner draw drawn with source
-    * alpha 0 is untextured: the texture tests below do not apply */
-   if (fxMesa->d3state == FXD3S_NV_ZERO)
-      return 0;
+   /* [retro3dfx 0.1.107-nv10 candidate] under combiners (FXD3S_NV_ZERO) the
+    * texture tests below run with the design's exemptions (5.4): the two
+    * target rules exempt the NV kinds (P2's and P4's normalisation cube sits on
+    * unit 1), and no texture-environment rule decides anything - the
+    * combiners bypass the environment, which holds whatever was left behind.
+    * Each exemption is the LAST conjunct, so no other draw pays for it. A
+    * border, or more units than TMUs, still returns its bit: fxtris.c
+    * fxCheckIsInHardware converts it (counted soft), never taken. */
 
    /* Unsupported texture/multitexture cases */
 
@@ -2422,7 +2432,8 @@ fx_check_IsInHardware(GLcontext * ctx)
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: a face draw's cube unit is
     * drawn through six 2D textures (fxcube.c) */
    if ((ctx->Texture.Unit[0]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
-       && !(fxMesa->d3state == FXD3S_CUBE && fxMesa->cfUnit == 0))
+       && !(fxMesa->d3state == FXD3S_CUBE && fxMesa->cfUnit == 0)
+       && !FXD3S_IS_NV(fxMesa->d3state))   /* [0.1.107-nv10] */
       return FX_FALLBACK_TEXTURE_MAP;
 
    /* [retro3dfx 0.1.94] a GL_ADD_SIGNED of two ONE_MINUS operands scaled by 2
@@ -2430,7 +2441,8 @@ fx_check_IsInHardware(GLcontext * ctx)
     * swrast draws it, exactly, rather than the card approximately */
    if (fxMesa->HaveCmbExt
        && (!fxcb_unit_served(&ctx->Texture.Unit[0])
-           || (fxMesa->haveTwoTMUs && !fxcb_unit_served(&ctx->Texture.Unit[1])))) {
+           || (fxMesa->haveTwoTMUs && !fxcb_unit_served(&ctx->Texture.Unit[1])))
+       && !FXD3S_IS_NV(fxMesa->d3state)) {   /* [0.1.107-nv10] */
       fxcb_soft++;
       return FX_FALLBACK_TEXTURE_ENV;
    }
@@ -2439,7 +2451,8 @@ fx_check_IsInHardware(GLcontext * ctx)
       /* [retro3dfx 0.1.93] a DOT3 draw's cube unit is consumed by the palette */
       if (fxMesa->d3state != FXD3S_DOT3 && fxMesa->d3state != FXD3S_DOT3V
           && !(fxMesa->d3state == FXD3S_CUBE && fxMesa->cfUnit == 1)
-          && (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT)))
+          && (ctx->Texture.Unit[1]._ReallyEnabled & ~(TEXTURE_1D_BIT|TEXTURE_2D_BIT))
+          && !FXD3S_IS_NV(fxMesa->d3state))   /* [0.1.107-nv10] */
 	 return FX_FALLBACK_TEXTURE_MAP;
 
       if (ctx->Texture.Unit[0]._ReallyEnabled) {
@@ -2449,7 +2462,8 @@ fx_check_IsInHardware(GLcontext * ctx)
 	      ctx->Texture.Unit[0].EnvColor[0] != 0 ||
 	      ctx->Texture.Unit[0].EnvColor[1] != 0 ||
 	      ctx->Texture.Unit[0].EnvColor[2] != 0 ||
-	      ctx->Texture.Unit[0].EnvColor[3] != 1)) {
+	      ctx->Texture.Unit[0].EnvColor[3] != 1) &&
+	     !FXD3S_IS_NV(fxMesa->d3state)) {   /* [0.1.107-nv10] */
 	    return FX_FALLBACK_TEXTURE_ENV;
 	 }
 	 /* [retro3dfx 0.1.94] the BASE level's border: the one image Mesa's
@@ -2463,7 +2477,8 @@ fx_check_IsInHardware(GLcontext * ctx)
 
       if (ctx->Texture.Unit[1]._ReallyEnabled) {
          if (fxMesa->type < GR_SSTTYPE_Voodoo2)
-	 if (ctx->Texture.Unit[1].EnvMode == GL_BLEND)
+	 if (ctx->Texture.Unit[1].EnvMode == GL_BLEND &&
+	     !FXD3S_IS_NV(fxMesa->d3state))   /* [0.1.107-nv10] */
 	    return FX_FALLBACK_TEXTURE_ENV;
 	 if (ctx->Texture.Unit[1]._Current->Image[0][ctx->Texture.Unit[1]._Current->BaseLevel]->Border > 0)
 	    return FX_FALLBACK_TEXTURE_BORDER;
@@ -2492,7 +2507,8 @@ fx_check_IsInHardware(GLcontext * ctx)
 	 if (!fxMesa->HaveCmbExt &&
 	     (ctx->Texture.Unit[0].EnvMode != ctx->Texture.Unit[1].EnvMode) &&
 	     (ctx->Texture.Unit[0].EnvMode != GL_MODULATE) &&
-	     (ctx->Texture.Unit[0].EnvMode != GL_REPLACE)) {	/* q2, seems ok... */
+	     (ctx->Texture.Unit[0].EnvMode != GL_REPLACE) &&	/* q2, seems ok... */
+	     !FXD3S_IS_NV(fxMesa->d3state)) {   /* [0.1.107-nv10] */
 	    if (TDFX_DEBUG & VERBOSE_DRIVER)
 	       fprintf(stderr, "fx_check_IsInHardware: unsupported multitex env mode\n");
 	    return FX_FALLBACK_TEXTURE_MULTI;
@@ -2507,7 +2523,8 @@ fx_check_IsInHardware(GLcontext * ctx)
 
       if (fxMesa->type < GR_SSTTYPE_Voodoo2)
       if (ctx->Texture.Unit[0]._ReallyEnabled &&
-	  (ctx->Texture.Unit[0].EnvMode == GL_BLEND)) {
+	  (ctx->Texture.Unit[0].EnvMode == GL_BLEND) &&
+	  !FXD3S_IS_NV(fxMesa->d3state)) {   /* [0.1.107-nv10] */
 	 return FX_FALLBACK_TEXTURE_ENV;
       }
    }

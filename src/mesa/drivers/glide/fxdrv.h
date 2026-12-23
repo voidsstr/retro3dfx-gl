@@ -458,6 +458,8 @@ typedef void (*fx_tri_func) (fxMesaContext, GrVertex *, GrVertex *, GrVertex *);
 typedef void (*fx_line_func) (fxMesaContext, GrVertex *, GrVertex *);
 typedef void (*fx_point_func) (fxMesaContext, GrVertex *);
 
+struct fxnvm_ctx;   /* [retro3dfx 0.1.107-nv10 candidate] fxnvmatch.h */
+
 struct tfxMesaContext
 {
    GrTexTable_t glbPalType;
@@ -648,6 +650,12 @@ struct tfxMesaContext
    FxBool HaveTexus2;	/* Texus 2 - FXT1 */
    struct tdfx_glide Glide;
    char rendererString[96];
+   /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners, S2: the
+    * matcher's cache and the current draw's decision (fxnvmatch.h), made by
+    * fxnvdraw.c fxnvInstall only where RETROGL_NV10 names a mode, freed by
+    * fxnvDestroy; NULL (the context's calloc) everywhere else. Last, so
+    * nothing above moves */
+   struct fxnvm_ctx *nvm;
 };
 
 
@@ -981,6 +989,9 @@ extern int TDFX_DEBUG;
  * fx_check_IsInHardware decided it, FXD3_WHY_NV_SOFT when it would otherwise
  * have gone to software (fxCheckIsInHardware: swrast has no combiners) */
 #define FXD3S_NV_ZERO 5
+/* [0.1.107-nv10] every state a draw under combiners takes (S2: FXD3S_NV_ZERO
+ * only): fx_check_IsInHardware's texture rules exempt them all (design 5.4) */
+#define FXD3S_IS_NV(st) ((st) == FXD3S_NV_ZERO)
 #define FXD3_WHY_NV_UNKNOWN 8
 #define FXD3_WHY_NV_SOFT    9
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
@@ -1036,6 +1047,17 @@ extern const char *fxwgl_exe_path(void);
 #include "fxnv10.h"
 extern int fxnv10_mode_cur, fxnv10_known, fxnv10_adv;
 extern unsigned long fxnv_zero, fxnv_unknown, fxnv_soft, fxnv_softdrop;
+/* [retro3dfx 0.1.107-nv10 candidate] S2 (fxnvdraw.c, fxnvmatch.h): the
+ * matcher in the place of fxd3_classify under combiners (fxnvClassify, from
+ * fx_check_IsInHardware), the fallback bits it saw (fxnvNoteFallback, from
+ * fxCheckIsInHardware), the per-draw counts, RETROGL_NV10_TRACE and the
+ * "nv10 totals" line (fxnvDestroy). None of them runs unless RETROGL_NV10
+ * names a mode: fxnvInstall is called from fxdd.c fxDDInitExtensions only
+ * then, and the other three only under combiners or where it ran */
+extern void fxnvInstall(GLcontext *ctx, int advertised);
+extern void fxnvClassify(GLcontext *ctx);
+extern void fxnvNoteFallback(GLcontext *ctx, GLuint raw, int act);
+extern void fxnvDestroy(fxMesaContext fxMesa);
 extern void fxd3PaletteForDraw(GLcontext *ctx);
 extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
 extern void fxs2Begin(GLcontext *ctx);

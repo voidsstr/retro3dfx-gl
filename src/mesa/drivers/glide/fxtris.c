@@ -1818,6 +1818,7 @@ void fxCheckIsInHardware( GLcontext *ctx )
                                       ctx->Color.ColorMask[RCOMP],
                                       ctx->Color.ColorMask[GCOMP],
                                       ctx->Color.ColorMask[BCOMP]);
+      fxnvNoteFallback(ctx, newfallback, act);   /* S2: the bits, and soft (fxnvdraw.c) */
       if (act == FXNV_S1_DROP) {
          fxMesa->d3state = FXD3S_SKIP;
          fxMesa->d3why = FXD3_WHY_NV_SOFT;
