@@ -987,7 +987,13 @@ extern int TDFX_DEBUG;
  * R, G or B is drawn untextured with source alpha 0 (FXD3S_NV_ZERO); one that
  * writes them is dropped - FXD3_WHY_NV_UNKNOWN when the combiner block of
  * fx_check_IsInHardware decided it, FXD3_WHY_NV_SOFT when it would otherwise
- * have gone to software (fxCheckIsInHardware: swrast has no combiners) */
+ * have gone to software (fxCheckIsInHardware: swrast has no combiners).
+ * [S2] The name is S1's: S2 classifies first, yet still drops by S1's rule
+ * alone, so FXD3_WHY_NV_UNKNOWN marks every draw under combiners that writes
+ * R, G or B - a COLOR one too - and means "dropped by S1's colour-mask rule",
+ * not "an unknown program". fxtris.c counts it in fxnv_unknown, which
+ * fxnvdraw.c's totals line prints as that (with fxnv_zero and fxnv_softdrop,
+ * S1's other counters) */
 #define FXD3S_NV_ZERO 5
 /* [0.1.107-nv10] every state a draw under combiners takes (S2: FXD3S_NV_ZERO
  * only): fx_check_IsInHardware's texture rules exempt them all (design 5.4) */

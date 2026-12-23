@@ -36,7 +36,10 @@
  * wrappers for the 13 entry points, glEnable/glDisable/glIsEnabled and the
  * four glGet forms (lines only for GL_REGISTER_COMBINERS_NV and the NV
  * parameters), glPopAttrib (a line when it changed the combiners) and glClear
- * (a frame mark, and a flush); the Save table's getters too, which run at
+ * (a K line for every clear, whatever its mask, and a flush - not a frame
+ * mark by itself: DOOM 3 clears the stencil alone before each shadowed
+ * light, and depth with stencil at the start of each view, of which a frame
+ * may hold several); the Save table's getters too, which run at
  * once while a list is compiled. A call compiled into a display list is
  * traced when the list runs, in the form the list replays (fv or f for the
  * parameters). Every pipeline run gives a D line, after an S line when the
@@ -696,7 +699,9 @@ nvt_PopAttrib(void)
    NVT_END(ctx);
 }
 
-/* glClear: the frame mark (K), and the trace goes to the file */
+/* glClear, whatever its mask: a K line, and the trace goes to the file. Not a
+ * frame mark by itself (the README of the trace: a view starts at a clear
+ * with the depth bit; a stencil-only clear is a shadowed light's) */
 static void GLAPIENTRY
 nvt_Clear(GLbitfield mask)
 {
@@ -1275,7 +1280,10 @@ fxnvDestroy(fxMesaContext fxMesa)
               "%lu, dropped %lu, feedback/select %lu, to software %lu (must be 0), other %lu "
               "(must be 0), unclassified %lu; unknown programs (first 8): %s; classifier: %lu "
               "lookup(s), %lu miss(es); soft %lu (draws with a software-fallback bit under "
-              "combiners, converted, never taken; %lu of those dropped; %lu conversion(s))",
+              "combiners, converted, never taken; %lu of those dropped; %lu conversion(s)); "
+              "S1's counters: %lu check(s) ending in source alpha 0, %lu draw(s) dropped by "
+              "S1's colour-mask rule (they write R, G or B, whatever their kind), %lu dropped "
+              "after a software-fallback bit",
               fxnv10_mode_name(fxnv10_mode_cur), nvd_draws,
               nvd_kind[FXNVM_FALLOFF], nvd_kind[FXNVM_BUMP_L], nvd_kind[FXNVM_SPEC],
               nvd_kind[FXNVM_AMB], nvd_kind[FXNVM_COLOR], nvd_var[FXNVM_V_MODULATE],
@@ -1283,7 +1291,8 @@ fxnvDestroy(fxMesaContext fxMesa)
               nvd_why[FXNVM_WHY_S2], nvd_why[FXNVM_WHY_FORM], nvd_why[FXNVM_WHY_UNIT0],
               nvd_why[FXNVM_WHY_UNIT1], nvd_why[FXNVM_WHY_SOFT],
               nvd_zero, nvd_drop, nvd_rm, nvd_sw, nvd_odd, nvd_nomem, u.b,
-              nvd_lookups, nvd_misses, nvd_soft, nvd_softdrop, fxnv_soft);
+              nvd_lookups, nvd_misses, nvd_soft, nvd_softdrop, fxnv_soft,
+              fxnv_zero, fxnv_unknown, fxnv_softdrop);
    }
    if (c) {
       FREE(c);
