@@ -697,8 +697,17 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
    /* [retro3dfx 0.1.93] RETROGL_DOT3=vertex (fxdoom3.h): the bump pass's
     * palette holds HALF each normal's ratio to the flat normal's term, and the
     * iterated alpha the flat term per vertex - double their product back */
-   if (fxMesa->d3state == FXD3S_DOT3 && fxd3_mode_cur == FXD3_VERTEX && textureset == 0)
-      alphaComb.Shift = 1;
+   if (fxMesa->d3state == FXD3S_DOT3) {
+      /* [0.1.107-nv10] S3: P2, the DOT3 pass under combiners - unit 0's
+       * environment is read as MODULATE with a white primary colour
+       * (fxnvsetup.h fxnv_p2_comb), whatever the game left in it */
+      if (ctx->NVCombine.enabled) {
+         if (textureset == 0)
+            fxnv_p2_comb(&alphaComb, &colorComb);
+      }
+      else if (fxd3_mode_cur == FXD3_VERTEX && textureset == 0)
+         alphaComb.Shift = 1;
+   }
    fx_sh_grTexCombineExtPair(fxMesa, tmu, &alphaComb, &colorComb);
 }
 

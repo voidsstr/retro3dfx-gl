@@ -719,10 +719,22 @@ fxd3_palette_for_setup(GLcontext *ctx, struct gl_texture_object *tObj,
       return GL_FALSE;
    if (fxMesa->d3state == FXD3S_DOT3 && tObj == ctx->Texture.Unit[0]._Current) {
       const FxU32 *src = fxd3_src_palette(fxMesa, ti);
-      /* no light seen yet: +Z, the flat normal's own light */
-      GLuint key = (fxMesa->d3palKey & FXD3_KEY_VALID)
-                 ? (fxMesa->d3palKey & (0xffffffu | FXD3_KEY_COHERENT))
-                 : (0x8080ffu | FXD3_KEY_COHERENT);
+      GLuint key;
+      if (fxMesa->d3palKey & FXD3_KEY_VALID)
+         key = fxMesa->d3palKey & (0xffffffu | FXD3_KEY_COHERENT);
+      /* [0.1.107-nv10] S3, the palette owner (fxnvhw.h): the table holds an
+       * NV table (a DOT3 draw after an NV kind: a P2 under combiners, or an
+       * ARB one). Nothing is sent here: the render start sends the draw's key
+       * (or, with no light, the saved one); the table is marked unknown, so
+       * it does even in nodl mode */
+      else if (fxMesa->d3palKey & FXNVH_PAL_KIND) {
+         fxMesa->d3palInHw = GL_FALSE;
+         fxnv_p2_defer++;
+         fxShadowInvalidateTexSource();
+         return GL_TRUE;
+      }
+      else   /* no light seen yet: +Z, the flat normal's own light */
+         key = 0x8080ffu | FXD3_KEY_COHERENT;
       fxd3_ensure(fxMesa, tmu, src, key);   /* [0.1.94] 0.1.93's check under RETROGL_DOT3PAL=0 */
       fxShadowInvalidateTexSource();
       return GL_TRUE;
@@ -839,6 +851,31 @@ fxd3_primary_white(const GLvector4f *c, GLuint count)
    return GL_TRUE;
 }
 
+/* [0.1.107-nv10] S3: a P2 under combiners with no light, RETROGL_DOT3=vertex
+ * (fxd3PaletteForDraw): the vertex mode's colour array, white - its alpha too,
+ * as unit 0's environment taken as MODULATE by white (R, G and B hold 1.0 from
+ * fxd3p_col_grow) */
+static void
+fxnv_p2_white(struct vertex_buffer *VB)
+{
+   GLuint i, count = VB->Count;
+
+   fxd3_col_data = (GLfloat (*)[4]) fxd3p_col_grow(fxd3_col_data, &fxd3_col_size, count,
+                                                   256, _mesa_malloc, _mesa_free);
+   if (!fxd3_col_data || count > fxd3_col_size)
+      return;
+   for (i = 0; i < count; i++)
+      fxd3_col_data[i][3] = 1.0F;
+   fxd3_col.data = fxd3_col_data;
+   fxd3_col.start = (GLfloat *) fxd3_col_data;
+   fxd3_col.count = count;
+   fxd3_col.stride = 4 * sizeof(GLfloat);
+   fxd3_col.size = 4;
+   fxd3_col.flags = 0;
+   VB->ColorPtr[0] = &fxd3_col;
+   fxnv_p2_white_n++;
+}
+
 void
 fxd3PaletteForDraw(GLcontext *ctx)
 {
@@ -868,6 +905,22 @@ fxd3PaletteForDraw(GLcontext *ctx)
                               (int) tc->size, d))
        || !fxcm_sample(cube, d, rgb)) {
       fxd3_noL++;
+      /* [0.1.107-nv10] S3, the palette owner (fxnvhw.h): its setup left an NV
+       * table in place for this draw's key - with no light, the last DOT3 key
+       * goes instead, so a DOT3 draw never draws on an NV table */
+      if ((fxMesa->d3palKey & FXNVH_PAL_KIND) && fxMesa->d3state == FXD3S_DOT3) {
+         fxnv_p2_nolight++;
+         fxd3_ensure(fxMesa, ti->whichTMU == FX_TMU1 ? GR_TMU1 : GR_TMU0,
+                     fxd3_src_palette(fxMesa, ti),
+                     fxnvh_dot3_key(fxMesa->d3palKey, fxMesa->d3palDot3Key));
+      }
+      /* [S3] P2 under combiners, the vertex mode: its program modulates by the
+       * iterated colour (fxnvhw.h fxnvh_program), which holds the term when
+       * there is a light (below); with none it would hold the primary colour,
+       * which P2 never reads - white instead */
+      if (ctx->NVCombine.enabled && fxd3_mode_cur == FXD3_VERTEX
+          && fxMesa->d3state == FXD3S_DOT3)
+         fxnv_p2_white(VB);
       return;
    }
    fxd3_draws++;
@@ -2365,6 +2418,7 @@ fxSetupTextureNone_NoLock(GLcontext * ctx)
    fxMesa->lastUnitsMode = FX_UM_NONE;
 }
 
+#include "fxnvsetup.h"   /* [0.1.107-nv10] S3: the NV kinds' setup, P2's combine */
 #include "fxsetup.h"
 
 /* [retro3dfx 0.1.107-nv10 candidate] GL_NV_register_combiners, S1 (fxnv10.h
@@ -2416,9 +2470,13 @@ fxSetupTexture_NoLock(GLcontext * ctx)
       return;
 
    /* [retro3dfx 0.1.107-nv10 candidate] a combiner draw S1 draws with source
-    * alpha 0 (fxnv10.h fxnv_s1_fallback) */
-   if (fxMesa->d3state == FXD3S_NV_ZERO) {
-      fxSetupTextureNvZero_NoLock(ctx);
+    * alpha 0 (fxnv10.h fxnv_s1_fallback); [S3] the kinds with a program of
+    * their own (fxnvsetup.h) */
+   if (FXD3S_IS_NV(fxMesa->d3state)) {
+      if (fxMesa->d3state == FXD3S_NV_ZERO)
+         fxSetupTextureNvZero_NoLock(ctx);
+      else
+         fxnvSetupTexture_NoLock(ctx);
       return;
    }
 

@@ -1832,6 +1832,10 @@ void fxCheckIsInHardware( GLcontext *ctx )
       }
       if (fxMesa->d3state == FXD3S_NV_ZERO)
          fxnv_zero++;
+      /* [S3] a state change with no vertex-setup bit (fxvb.c) */
+      if (!newfallback && !oldfallback && fxMesa->d3state != oldd3
+          && fxMesa->d3state != FXD3S_SKIP)
+         fxnvVertexUnits(ctx);
    }
    fxMesa->fallback = newfallback;
 

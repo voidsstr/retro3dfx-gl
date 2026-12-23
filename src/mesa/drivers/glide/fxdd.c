@@ -2329,20 +2329,25 @@ fx_check_IsInHardware(GLcontext * ctx)
     * cube/DOT3 classification below does not apply: the NV matcher takes its
     * place (S2: fxnvdraw.c fxnvClassify, fxnvmatch.h - the program's kind
     * under the colour mask, the units it reads, the structural cache). S2
-    * draws nothing new: a draw that writes R, G or B is dropped; any other is
-    * drawn untextured with source alpha 0 (FXD3S_NV_ZERO), after the
+    * drew nothing new: a draw that writes R, G or B was dropped; any other
+    * was drawn untextured with source alpha 0 (FXD3S_NV_ZERO), after the
     * frame-buffer tests below and the texture tests with the NV exemptions
-    * (fxnv_s1_fallback); the kind and the reason are counted per draw. */
+    * (fxnv_s1_fallback); the kind and the reason are counted per draw. [S3]
+    * P1, A and P3/P5 take states with programs of their own, P2 FXD3S_DOT3
+    * (or DOT3V), and P4 and unknown programs S1's rule (fxnvhw.h). */
    if (ctx->NVCombine.enabled) {
+      /* [S3] the state each kind is drawn with: fxnvdraw.c fxnvHwState
+       * (fxnvhw.h fxnvh_state) - S1's rule for P4 and unknown programs */
+      GLuint why, st;
       fxnvClassify(ctx);
-      if (fxnv_s1_fallback(ctx->Color.ColorMask[RCOMP], ctx->Color.ColorMask[GCOMP],
-                           ctx->Color.ColorMask[BCOMP]) == FXNV_S1_DROP) {
+      st = fxnvHwState(ctx, &why);
+      if (st == FXD3S_SKIP) {
          fxMesa->d3state = FXD3S_SKIP;
-         fxMesa->d3why = FXD3_WHY_NV_UNKNOWN;
+         fxMesa->d3why = why;
          fxMesa->s2split = GL_FALSE;
          return 0;
       }
-      fxMesa->d3state = FXD3S_NV_ZERO;
+      fxMesa->d3state = st;
    }
    /* [retro3dfx 0.1.93] RETROGL_DOT3 / RETROGL_CUBEMAP: the VSA-100 samples
     * no cube map and computes no dot product. DOOM 3's bump pass is drawn
@@ -2421,7 +2426,9 @@ fx_check_IsInHardware(GLcontext * ctx)
     * texture tests below run with the design's exemptions (5.4): the two
     * target rules exempt the NV kinds (P2's and P4's normalisation cube sits on
     * unit 1), and no texture-environment rule decides anything - the
-    * combiners bypass the environment, which holds whatever was left behind.
+    * combiners bypass the environment, which holds whatever was left behind
+    * ([S3] the combine-extension rule tests the combiners themselves, so P2,
+    * whose state is FXD3S_DOT3, is exempt too).
     * Each exemption is the LAST conjunct, so no other draw pays for it. A
     * border, or more units than TMUs, still returns its bit: fxtris.c
     * fxCheckIsInHardware converts it (counted soft), never taken. */
@@ -2442,7 +2449,7 @@ fx_check_IsInHardware(GLcontext * ctx)
    if (fxMesa->HaveCmbExt
        && (!fxcb_unit_served(&ctx->Texture.Unit[0])
            || (fxMesa->haveTwoTMUs && !fxcb_unit_served(&ctx->Texture.Unit[1])))
-       && !FXD3S_IS_NV(fxMesa->d3state)) {   /* [0.1.107-nv10] */
+       && !ctx->NVCombine.enabled) {   /* [0.1.107-nv10] S3: P2 (FXD3S_DOT3) too */
       fxcb_soft++;
       return FX_FALLBACK_TEXTURE_ENV;
    }

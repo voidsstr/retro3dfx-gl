@@ -22,9 +22,12 @@
  * fxCheckIsInHardware then tells fxnvNoteFallback which software-fallback
  * bits the check raised under combiners and whether they were converted
  * (section 5.5's soft): a check that returned before the NV block (the render
- * mode, the stencil) is classified there. S2 draws nothing new - S1's defined
+ * mode, the stencil) is classified there. S2 drew nothing new - S1's defined
  * fallback: a draw that writes R, G or B is dropped, any other is drawn
- * untextured with source alpha 0 (FXD3S_NV_ZERO). Counts are per pipeline
+ * untextured with source alpha 0 (FXD3S_NV_ZERO). [S3] fxnvHwState then
+ * decides the draw's state (fxnvhw.h fxnvh_state): P1, A and P3/P5 get
+ * programs of their own (fxnvsetup.h), P2 0.1.105's DOT3 pass, and P4 and
+ * any unknown program S1's rule still. Counts are per pipeline
  * run: fxnv_run wraps the TNL module's RunPipeline (fxtris.c fxRunPipeline),
  * so a draw the TNL module cuts into pieces counts once per piece.
  *
@@ -65,6 +68,7 @@
 #include "tnl/t_context.h"
 #include "fxdrv.h"
 #include "fxnvmatch.h"
+#include "fxnvhw.h"      /* [S3] fxnvh_state: the state a kind is drawn with */
 #include "fxrlog.h"
 
 /* ---- the counts (process-wide, as S1's) ----------------------------------- */
@@ -74,6 +78,7 @@ static unsigned long nvd_kind[FXNVM_NKINDS];
 static unsigned long nvd_var[FXNVM_NVARIANTS];   /* COLOR draws by V */
 static unsigned long nvd_why[FXNVM_NWHY];
 static unsigned long nvd_zero, nvd_drop, nvd_rm, nvd_sw, nvd_odd, nvd_nomem;
+static unsigned long nvd_prog[6];                /* [S3] drawn with a program: nvd_act's 6..11 */
 static unsigned long nvd_soft, nvd_softdrop;     /* draws: a converted fallback */
 static unsigned long nvd_lookups, nvd_misses;    /* the matcher's, destroyed contexts */
 #define NVD_UNK 8
@@ -1026,30 +1031,50 @@ nvd_unknown(unsigned int h)
 }
 
 /* what happened to the draw: drawn with source alpha 0, dropped, feedback or
- * select, software (never under combiners), drawn (combiners off) */
+ * select, software (never under combiners), drawn (combiners off), a state
+ * no draw under combiners takes; [S3] drawn with a program of the card's: P1,
+ * A (the bump map paletted), A (unpaletted), P3/P5, P2 (0.1.105's DOT3 pass),
+ * P2 per vertex (its DOT3V) */
 #define NVD_ZERO 0
 #define NVD_DROP 1
 #define NVD_RM 2
 #define NVD_SW 3
 #define NVD_HW 4
 #define NVD_ODD 5
+#define NVD_P1 6
+#define NVD_A 7
+#define NVD_AV 8
+#define NVD_P35 9
+#define NVD_P2 10
+#define NVD_P2V 11
 
 static int
 nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
 {
-   (void) ctx;
    if (fxMesa->fallback & FX_FALLBACK_RENDER_MODE)
       return NVD_RM;
    if (fxMesa->fallback)
       return NVD_SW;
-   if (fxMesa->d3state == FXD3S_SKIP)
-      return NVD_DROP;
-   if (fxMesa->d3state == FXD3S_NV_ZERO)
-      return NVD_ZERO;
+   switch (fxMesa->d3state) {
+   case FXD3S_SKIP:       return NVD_DROP;
+   case FXD3S_NV_ZERO:    return NVD_ZERO;
+   case FXD3S_NV_FALLOFF: return NVD_P1;
+   case FXD3S_NV_AMB:     return NVD_A;
+   case FXD3S_NV_AMBV:    return NVD_AV;
+   case FXD3S_NV_COLOR:   return NVD_P35;
+   default:               break;
+   }
+   /* P2 is the DOT3 pass under combiners (combiners off, a DOT3 draw is
+    * the ARB path's: "hw") */
+   if (ctx->NVCombine.enabled && fxMesa->d3state == FXD3S_DOT3)
+      return NVD_P2;
+   if (ctx->NVCombine.enabled && fxMesa->d3state == FXD3S_DOT3V)
+      return NVD_P2V;
    return NVD_HW;
 }
 
-static const char *const nvd_actname[] = { "zero", "drop", "rm", "sw", "hw", "?" };
+static const char *const nvd_actname[] = { "zero", "drop", "rm", "sw", "hw", "?",
+                                           "p1", "a", "av", "p35", "p2", "p2v" };
 
 static void
 nvd_count(fxMesaContext fxMesa, int act)
@@ -1073,6 +1098,9 @@ nvd_count(fxMesaContext fxMesa, int act)
    case NVD_DROP: nvd_drop++; break;
    case NVD_RM:   nvd_rm++; break;
    case NVD_SW:   nvd_sw++; break;
+   case NVD_P1: case NVD_A: case NVD_AV: case NVD_P35: case NVD_P2: case NVD_P2V:
+      nvd_prog[act - NVD_P1]++;
+      break;
    default:       nvd_odd++; break;
    }
    if (c->soft) {
@@ -1135,15 +1163,24 @@ static void
 fxnv_run(GLcontext *ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   const unsigned long tinted = fxd3_tinted;
    int nv, act;
    nvd_prev(ctx);
    nv = ctx->NVCombine.enabled != 0;
+   /* [S3] a P2 under combiners reads no primary colour (its combine is
+    * MODULATE by white, fxnvsetup.h fxnv_p2_comb): the render start counted
+    * a tinted one as ARB's (fxsetup.c fxd3PaletteForDraw) - moved here, so
+    * the ARB path does no new work */
+   if (nv && fxd3_tinted != tinted) {
+      fxnv_p2tint += fxd3_tinted - tinted;
+      fxd3_tinted = tinted;
+   }
    if (!nv && !nvt_f)
       return;
    act = nvd_act(ctx, fxMesa);
    if (nv) {
       if (act == NVD_HW)
-         act = NVD_ODD;                          /* under combiners: never */
+         act = NVD_ODD;                          /* under combiners: never (S3: P2 is p2/p2v) */
       nvd_count(fxMesa, act);
    }
    if (nvt_f && !nvt_cut)
@@ -1178,6 +1215,60 @@ fxnvClassify(GLcontext *ctx)
    c->why = fxnvm_targets(c->kind, nvd_target(ctx, 0), nvd_target(ctx, 1));
    c->raw = 0;
    c->soft = 0;
+}
+
+/* [S3] whether unit u's texture is paletted, as fxdd.c fxd3_classify asks it
+ * (its base image's format) */
+static int
+nvd_paletted(const GLcontext *ctx, int u)
+{
+   const struct gl_texture_object *t = ctx->Texture.Unit[u]._Current;
+   const struct gl_texture_image *img;
+   if (!t || t->BaseLevel < 0 || t->BaseLevel >= MAX_TEXTURE_LEVELS)
+      return 0;
+   img = t->Image[0][t->BaseLevel];
+   return img && img->Format == GL_COLOR_INDEX;
+}
+
+/* [S3] fxdd.c fx_check_IsInHardware, under combiners, after fxnvClassify: the
+ * draw's state (fxnvhw.h fxnvh_state) - a program of the card's, P2 through
+ * 0.1.105's DOT3 pass, or S1's rule - with the reason in *why when it is
+ * FXD3S_SKIP. A changed combiner state also sets the texture state up again:
+ * a constant (C0, C1) or a variant changes no d3state, and the setup is what
+ * reads them (fxnvsetup.h). */
+GLuint
+fxnvHwState(GLcontext *ctx, GLuint *why)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   const struct fxnvm_ctx *c = fxMesa->nvm;
+   const GLubyte *m = ctx->Color.ColorMask;
+   struct fxnvh_in in;
+   unsigned int w;
+   int st;
+
+   in.kind = c ? c->kind : FXNVM_UNKNOWN;        /* no matcher: S1's rule */
+   in.why = c ? c->why : FXNVM_WHY_FORM;
+   in.cmbext = fxMesa->HaveCmbExt != 0;
+   in.two_tmus = fxMesa->haveTwoTMUs != 0;
+   in.u0_pal = nvd_paletted(ctx, 0);
+   in.u1_pal = nvd_paletted(ctx, 1);
+   in.shared = fxMesa->haveGlobalPaletteTexture != 0;
+   in.d3mode = fxd3_mode_cur;
+   in.rgb = fxnv_s1_fallback(m[RCOMP], m[GCOMP], m[BCOMP]) == FXNV_S1_DROP;
+   st = fxnvh_state(&in, &w);
+   *why = w;
+   if (ctx->NVCombine.serial != fxMesa->nvSerial) {
+      fxMesa->nvSerial = ctx->NVCombine.serial;
+      fxMesa->new_state |= FX_NEW_TEXTURING;
+   }
+   return (GLuint) st;
+}
+
+/* [S3] fxvb.c fxChooseVertexState: the units an NV state's vertices carry */
+GLuint
+fxnvEmitUnits(GLuint st, GLuint enabled)
+{
+   return fxnvh_emit_units((int) st, enabled);
 }
 
 /* fxtris.c fxCheckIsInHardware, under combiners: the bits the check raised
@@ -1273,8 +1364,9 @@ fxnvDestroy(fxMesaContext fxMesa)
          nvt_add(&u, "%s%08x x%lu", i ? ", " : "", nvd_unk_hash[i], nvd_unk_n[i]);
       if (nvd_unk_other)
          nvt_add(&u, " (+%lu draw(s) of later ones)", nvd_unk_other);
-      rgl_log("nv10 totals: RETROGL_NV10=%s (S2: classified, drawn by S1's rule - no program "
-              "on the card yet) - %lu draw(s) under combiners: falloff %lu, bump_l %lu, spec "
+      rgl_log("nv10 totals: RETROGL_NV10=%s (S3: P1, P2, A and P3/P5 drawn by programs of "
+              "their own - the next line; P4 and unknown programs by S1's rule) - %lu draw(s) "
+              "under combiners: falloff %lu, bump_l %lu, spec "
               "%lu, amb %lu, color %lu (modulate %lu, inverse %lu, ignore %lu), unknown %lu; "
               "why: s2 %lu, form %lu, unit0 %lu, unit1 %lu, soft %lu; drawn with source alpha 0 "
               "%lu, dropped %lu, feedback/select %lu, to software %lu (must be 0), other %lu "
@@ -1293,6 +1385,18 @@ fxnvDestroy(fxMesaContext fxMesa)
               nvd_zero, nvd_drop, nvd_rm, nvd_sw, nvd_odd, nvd_nomem, u.b,
               nvd_lookups, nvd_misses, nvd_soft, nvd_softdrop, fxnv_soft,
               fxnv_zero, fxnv_unknown, fxnv_softdrop);
+      /* [S3] fxnvhw.h's programs, and the palette owner (fxnvsetup.h, fxsetup.c) */
+      rgl_log("nv10 programs: drawn p1 %lu, a %lu, a unpaletted %lu, p3/p5 %lu, p2 %lu, p2 per "
+              "vertex %lu; texture setups p1 %lu, a %lu, a unpaletted %lu, p3/p5 %lu, p2 %lu; "
+              "A's table sent %lu, kept %lu; DOT3 setups that found an NV table %lu (a P2's "
+              "or an ARB draw's: each sends at its render start), DOT3 render starts with no "
+              "light: after an NV table %lu (sent the last DOT3 key), P2 ones in the vertex "
+              "mode %lu (drawn white); P2 draws whose primary colour is not white %lu (P2 "
+              "reads none)",
+              nvd_prog[0], nvd_prog[1], nvd_prog[2], nvd_prog[3], nvd_prog[4], nvd_prog[5],
+              fxnv_setups[0], fxnv_setups[1], fxnv_setups[2], fxnv_setups[3], fxnv_setups[4],
+              fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight, fxnv_p2_white_n,
+              fxnv_p2tint);
    }
    if (c) {
       FREE(c);

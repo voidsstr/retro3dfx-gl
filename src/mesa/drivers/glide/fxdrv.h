@@ -656,6 +656,14 @@ struct tfxMesaContext
     * fxnvDestroy; NULL (the context's calloc) everywhere else. Last, so
     * nothing above moves */
    struct fxnvm_ctx *nvm;
+   /* [0.1.107-nv10] S3, the palette owner (fxnvhw.h): the last DOT3 key the
+    * record held when an NV table replaced it, A's light (fxnvh_lq, valid
+    * while d3palKey is FXNVH_PAL_AMB), and the combiner serial the texture
+    * setup last saw (fxnvdraw.c fxnvHwState: a changed constant or variant
+    * sets the texture state up again). Zero from the context's calloc */
+   GLuint d3palDot3Key;
+   int d3palNvLq[3];
+   GLuint nvSerial;
 };
 
 
@@ -993,11 +1001,20 @@ extern int TDFX_DEBUG;
  * R, G or B - a COLOR one too - and means "dropped by S1's colour-mask rule",
  * not "an unknown program". fxtris.c counts it in fxnv_unknown, which
  * fxnvdraw.c's totals line prints as that (with fxnv_zero and fxnv_softdrop,
- * S1's other counters) */
+ * S1's other counters). [S3] A P3/P5 draw with a program (FXD3S_NV_COLOR) no
+ * longer reaches it: it marks a draw that writes R, G or B and has no program
+ * - an unknown one, or a P3/P5 whose textures do not fit (fxnvhw.h) */
 #define FXD3S_NV_ZERO 5
-/* [0.1.107-nv10] every state a draw under combiners takes (S2: FXD3S_NV_ZERO
- * only): fx_check_IsInHardware's texture rules exempt them all (design 5.4) */
-#define FXD3S_IS_NV(st) ((st) == FXD3S_NV_ZERO)
+/* [0.1.107-nv10] S3: the kinds drawn with a program of their own (fxnvhw.h,
+ * fxnvsetup.h): P1, A with a paletted bump map, A with an unpaletted one, and
+ * P3/P5. P2 is FXD3S_DOT3 / FXD3S_DOT3V (0.1.105's DOT3 pass) */
+#define FXD3S_NV_FALLOFF 6
+#define FXD3S_NV_AMB     7
+#define FXD3S_NV_AMBV    8
+#define FXD3S_NV_COLOR   9
+/* every NV state (S2: FXD3S_NV_ZERO only; S3: and the four above):
+ * fx_check_IsInHardware's texture rules exempt them all (design 5.4) */
+#define FXD3S_IS_NV(st) ((st) >= FXD3S_NV_ZERO)
 #define FXD3_WHY_NV_UNKNOWN 8
 #define FXD3_WHY_NV_SOFT    9
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
@@ -1051,6 +1068,7 @@ extern const char *fxwgl_exe_path(void);
  * states drawn with source alpha 0, draws dropped (they write R, G or B), and
  * software-fallback bits converted (and of those, the draws dropped) */
 #include "fxnv10.h"
+#include "fxnvhw.h"     /* [S3] the states' programs and the palette owner's keys (pure C) */
 extern int fxnv10_mode_cur, fxnv10_known, fxnv10_adv;
 extern unsigned long fxnv_zero, fxnv_unknown, fxnv_soft, fxnv_softdrop;
 /* [retro3dfx 0.1.107-nv10 candidate] S2 (fxnvdraw.c, fxnvmatch.h): the
@@ -1064,6 +1082,21 @@ extern void fxnvInstall(GLcontext *ctx, int advertised);
 extern void fxnvClassify(GLcontext *ctx);
 extern void fxnvNoteFallback(GLcontext *ctx, GLuint raw, int act);
 extern void fxnvDestroy(fxMesaContext fxMesa);
+/* [retro3dfx 0.1.107-nv10 candidate] S3: the state each draw under combiners
+ * takes (fxnvdraw.c fxnvHwState, from fx_check_IsInHardware after
+ * fxnvClassify: fxnvhw.h fxnvh_state), the vertex units re-chosen when a state
+ * change raised no vertex-setup bit (fxvb.c, from fxtris.c), and the S3
+ * counters (fxsetup.c / fxnvsetup.h): A's tables sent and kept, DOT3 setups
+ * (P2 or ARB) that found an NV table, DOT3 render starts with no light that
+ * sent the saved key, P2 draws whose primary colour was not white (fxd3_tinted
+ * counts ARB's), P2 render starts with no light in the vertex mode, drawn
+ * white (fxsetup.c) */
+extern GLuint fxnvHwState(GLcontext *ctx, GLuint *why);
+extern GLuint fxnvEmitUnits(GLuint st, GLuint enabled);
+extern GLboolean fxnvVertexUnits(GLcontext *ctx);
+extern unsigned long fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight,
+                     fxnv_p2tint, fxnv_p2_white_n,
+                     fxnv_setups[5];   /* [0..3] P1, A, A unpaletted, P3/P5; [4] P2 */
 extern void fxd3PaletteForDraw(GLcontext *ctx);
 extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
 extern void fxs2Begin(GLcontext *ctx);

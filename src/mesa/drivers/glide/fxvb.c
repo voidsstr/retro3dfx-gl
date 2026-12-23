@@ -761,6 +761,43 @@ void fxBuildVertices( GLcontext *ctx, GLuint start, GLuint count,
 }
 
 
+/* [0.1.93-fix] fxdoom3.h fxd3_emit_units: a DOT3 draw consumes unit 1 (its
+ * light vectors are read on the CPU), so the card's TMU must sample unit 0's
+ * normal map with unit 0's own st; a per-vertex DOT3 draw is untextured.
+ * [0.1.107-nv10] an NV state's own units (fxnvdraw.c fxnvEmitUnits; S1's
+ * rule untextured, as DOT3V). d3state is current here: both callers of
+ * fxChooseVertexState (fxRunPipeline, fxCheckIsInHardware) and fxnvVertexUnits
+ * run after fx_check_IsInHardware. */
+static GLuint
+fx_emit_units(GLcontext *ctx)
+{
+   const GLuint st = FX_CONTEXT(ctx)->d3state;
+   if (FXD3S_IS_NV(st))
+      return fxnvEmitUnits(st, ctx->Texture._EnabledUnits);
+   return fxd3_emit_units(ctx->Texture._EnabledUnits, st == FXD3S_DOT3, st == FXD3S_DOT3V);
+}
+
+/* [retro3dfx 0.1.107-nv10 candidate] S3: fxtris.c fxCheckIsInHardware, under
+ * combiners, when the draw's state changed: a state change from a check no
+ * vertex-setup bit came with (a stencil, buffer, depth or polygon change that
+ * turned a program into S1's rule, or back) leaves the vertices carrying the
+ * units of the old state - the units are chosen again when they differ (the
+ * ones in use read back from SetupIndex and tmu_source, as set below). */
+GLboolean
+fxnvVertexUnits(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   const GLuint want = fx_emit_units(ctx);
+   const GLuint have = !(fxMesa->SetupIndex & SETUP_TMU0) ? 0u
+                     : fxMesa->tmu_source[0] == 1
+                       ? 2u | ((fxMesa->SetupIndex & SETUP_TMU1) ? 1u : 0u)
+                     : 1u;
+   if (want == have)
+      return GL_FALSE;
+   fxChooseVertexState(ctx);
+   return GL_TRUE;
+}
+
 void fxChooseVertexState( GLcontext *ctx )
 {
    TNLcontext *tnl = TNL_CONTEXT(ctx);
@@ -771,11 +808,7 @@ void fxChooseVertexState( GLcontext *ctx )
     * unit 0's normal map with unit 0's own st; a per-vertex DOT3 draw is
     * untextured. d3state is current here: both callers (fxRunPipeline,
     * fxCheckIsInHardware) run fx_check_IsInHardware first. */
-   GLuint units = fxd3_emit_units(ctx->Texture._EnabledUnits,
-                                  fxMesa->d3state == FXD3S_DOT3,
-                                  fxMesa->d3state == FXD3S_DOT3V
-                                  /* [0.1.107-nv10] untextured, as DOT3V */
-                                  || fxMesa->d3state == FXD3S_NV_ZERO);
+   GLuint units = fx_emit_units(ctx);
 
    if (fxMesa->snapVertices)
       ind |= SETUP_SNAP;
