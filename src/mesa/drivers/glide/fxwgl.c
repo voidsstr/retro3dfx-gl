@@ -294,6 +294,9 @@ static WNDPROC hWNDOldProc;
 static int curPFD = 0;
 static HDC hDC;
 static HWND hWND;
+/* [retro3dfx 0.1.106 I10] the window __wglMonitor was put on, whose own
+ * procedure hWNDOldProc holds; NULL when no window carries it */
+static HWND hWNDSubclassed;
 
 
 /* [retro3dfx] One-time "the game loaded THIS ICD" banner, written to
@@ -403,6 +406,30 @@ __wglMonitor(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
    return (ret);
 }
 
+/* [retro3dfx 0.1.106 I10] Give the subclassed window its own procedure back.
+ * Up to 0.1.105 wglDeleteContext put hWNDOldProc on WindowFromDC(hDC): the
+ * window that DC belongs to NOW. A DC the application released (or a window
+ * destroyed before the context) answers NULL or another window - which then
+ * got the game window's procedure - while the game window kept __wglMonitor,
+ * code that is gone once the application frees this DLL. And a failed
+ * wglCreateContext left the window subclassed. The window is remembered when
+ * it is subclassed and given back here, on the delete and on a failed create;
+ * GetWindowLong answers 0 for a window that no longer exists, which is left
+ * alone. As in 0.1.105 the procedure goes back whatever sits on top of
+ * __wglMonitor by then: on a normal teardown Glide's alt-tab procedure has
+ * already taken itself off (minihwc.c hwcResetVideo, inside
+ * fxMesaDestroyContext), and __wglMonitor left inside a chain would be a call
+ * into this DLL after the application frees it. */
+static void
+rgl_unsubclass(void)
+{
+   if (hWNDSubclassed) {
+      if (GetWindowLong(hWNDSubclassed, GWL_WNDPROC))
+         SetWindowLong(hWNDSubclassed, GWL_WNDPROC, (LONG) hWNDOldProc);
+      hWNDSubclassed = NULL;
+   }
+}
+
 static void wgl_error (long error)
 {
 #define WGL_INVALID_PIXELFORMAT ERROR_INVALID_PIXEL_FORMAT
@@ -458,9 +485,20 @@ wglCreateContext(HDC hdc)
       return (NULL);
    }
 
-   if ((oldProc = (WNDPROC) GetWindowLong(hWnd, GWL_WNDPROC)) != __wglMonitor) {
-      hWNDOldProc = oldProc;
-      SetWindowLong(hWnd, GWL_WNDPROC, (LONG) __wglMonitor);
+   /* [retro3dfx 0.1.106 I10] the window is remembered (rgl_unsubclass). One
+    * that is remembered already carries __wglMonitor, perhaps under another
+    * procedure: hWNDOldProc is its own, and putting ours on top again would
+    * make the chain call itself. */
+   oldProc = (WNDPROC) GetWindowLong(hWnd, GWL_WNDPROC);
+   if (hWNDSubclassed != hWnd) {
+      rgl_unsubclass();   /* none is left on: the delete and a failed create give it back */
+      if (oldProc != __wglMonitor) {
+         hWNDOldProc = oldProc;
+         SetWindowLong(hWnd, GWL_WNDPROC, (LONG) __wglMonitor);
+      }
+      /* else it carries __wglMonitor again (a procedure that saved ours put
+       * it back): hWNDOldProc is still the one it replaced */
+      hWNDSubclassed = hWnd;
    }
 
    /* always log when debugging, or if user demands */
@@ -588,6 +626,7 @@ wglCreateContext(HDC hdc)
 
    if (error) {
       rgl_log("wglCreateContext: BAIL -> NULL (context creation failed; app falls back to software GL)");
+      rgl_unsubclass();   /* [0.1.106 I10] the window keeps no call into a DLL it may free now */
       SetLastError(0);
       return (NULL);
    }
@@ -619,7 +658,7 @@ wglDeleteContext(HGLRC hglrc)
       fxMesaDestroyContext(ctx);
       rgl_sync("wglDeleteContext: fxMesaDestroyContext returned");
 
-      SetWindowLong(WindowFromDC(hDC), GWL_WNDPROC, (LONG) hWNDOldProc);
+      rgl_unsubclass();   /* [0.1.106 I10] the window it was taken from, not WindowFromDC(hDC) */
 
       ctx = NULL;
       hDC = 0;

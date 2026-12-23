@@ -791,7 +791,7 @@ fxSetupTextureSingleTMUNapalm_NoLock(GLcontext * ctx, GLuint textureset)
 
    fxTexValidate(ctx, tObj);
 
-   fxSetupSingleTMU_NoLock(fxMesa, tObj);
+   fxSetupSingleTMU_NoLock(fxMesa, tObj, textureset);
 
    if (ti->whichTMU == FX_TMU_BOTH)
       tmu = FX_TMU0;
@@ -847,7 +847,7 @@ fxSetupTextureDoubleTMUNapalm_NoLock(GLcontext * ctx)
    ti1 = fxTMGetTexInfo(tObj1);
    fxTexValidate(ctx, tObj1);
 
-   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1);
+   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1, 1, 0);   /* tObj0 = unit 1's, tObj1 = unit 0's */
 
    unitsmode = fxGetTexSetConfiguration(ctx, tObj0, tObj1);
 

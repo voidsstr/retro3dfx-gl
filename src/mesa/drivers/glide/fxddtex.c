@@ -264,6 +264,10 @@ fxDDTexBind(GLcontext * ctx, GLenum target, struct gl_texture_object *tObj)
    fxMesa->new_state |= FX_NEW_TEXTURING;
 }
 
+/* [retro3dfx 0.1.106 I4] fxwgl.c; declared again below with the QUIT-TRACE
+ * hooks */
+extern void rgl_log_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
 void
 fxDDTexEnv(GLcontext * ctx, GLenum target, GLenum pname,
 	   const GLfloat * param)
@@ -277,18 +281,23 @@ fxDDTexEnv(GLcontext * ctx, GLenum target, GLenum pname,
 	 fprintf(stderr, "fxDDTexEnv(%x)\n", pname);
    }
 
-   /* apply any lod biasing right now */
+   /* [retro3dfx 0.1.106 I4] The bias is the current unit's (Mesa keeps it in
+    * gl_texture_unit's LodBias, and calls this only when it changes). Up to
+    * 0.1.105 it went to both TMUs at once, whichever unit it was set on, and
+    * a non-zero forced bias overwrote it at the next single-texture setup.
+    * Now the unit is marked, and the texture setup FX_NEW_TEXTURING runs
+    * gives each TMU the bias of the unit it samples (fxsetup.c
+    * fxSetupLodBias, the rule in fxlodbias.h: the application's bias wins). */
    if (pname == GL_TEXTURE_LOD_BIAS_EXT) {
-      GLfloat bias = *param;
-      CLAMP_SELF(bias, -ctx->Const.MaxTextureLodBias,
-                        ctx->Const.MaxTextureLodBias - 0.25);
-
-      grTexLodBiasValue(GR_TMU0, bias);
-
-      if (fxMesa->haveTwoTMUs) {
-	 grTexLodBiasValue(GR_TMU1, bias);
+      const GLuint u = ctx->Texture.CurrentUnit;
+      if (u < 2 && !fxMesa->lodBiasSet[u]) {
+         fxMesa->lodBiasSet[u] = GL_TRUE;
+         /* once per unit and context: a frame that differs from 0.1.105's in
+          * a title that sets a bias is expected, and this line says so */
+         rgl_log_x("lodbias: the application set GL_TEXTURE_LOD_BIAS_EXT %g on unit %u - "
+                   "that unit's texture gets it from now on (0.1.106 I4)",
+                   (double) *param, (unsigned) u);
       }
-
    }
 
    fxMesa->new_state |= FX_NEW_TEXTURING;
@@ -1117,6 +1126,14 @@ fetch_a8r8g8b8(const struct gl_texture_image *texImage,
 }
 
 
+/* [retro3dfx 0.1.106] FXT1 texel fetches (swrast's fallback, the
+ * mipmap generator): the level is stored at a whole number of 8x4 blocks per
+ * block row (_mesa_compressed_row_stride), and fxt1_decode_1 finds a texel's
+ * block from the width it is given - so it gets the width rounded up to a
+ * block, fxtc_fxt1_row_width, as fxtc_unforce_level has since 0.1.92. With
+ * mml->width a level narrower than 8 and taller than 4 (4x8, 2x8, 1x16 - the
+ * small mipmaps of a tall texture) read row 4 and below from the first block
+ * row. For a width of 8 or more the two are the same number. */
 static void
 fetch_rgb_fxt1(const struct gl_texture_image *texImage,
 	       GLint i, GLint j, GLint k, GLchan *rgba)
@@ -1126,7 +1143,8 @@ fetch_rgb_fxt1(const struct gl_texture_image *texImage,
     i = i * mml->wScale;
     j = j * mml->hScale;
 
-    fxt1_decode_1(texImage->Data, mml->width, i, j, rgba);
+    fxt1_decode_1(texImage->Data,
+                  (GLint) fxtc_fxt1_row_width((unsigned int) mml->width), i, j, rgba);
     rgba[ACOMP] = 255;
 }
 
@@ -1140,7 +1158,8 @@ fetch_rgba_fxt1(const struct gl_texture_image *texImage,
     i = i * mml->wScale;
     j = j * mml->hScale;
 
-    fxt1_decode_1(texImage->Data, mml->width, i, j, rgba);
+    fxt1_decode_1(texImage->Data,
+                  (GLint) fxtc_fxt1_row_width((unsigned int) mml->width), i, j, rgba);
 }
 
 
@@ -1850,6 +1869,21 @@ fxtcForceInstall(GLcontext *ctx)
 }
 
 
+/* [retro3dfx 0.1.106 I8] FX_TRACE_TEX, read once. fxDDTexImage2D called
+ * getenv for it at EVERY glTexImage2D (twice for an unsupported format): a
+ * walk of the process environment per upload - every lightmap page, every
+ * cinematic frame Quake II re-uploads whole. Read once per process, as
+ * FX_FULL_TEXSUB (fxDDTexSubImage2D) and FX_LOD_BIAS (fxForcedLodBias) are:
+ * set it before the game starts. */
+static int
+fx_trace_tex(void)
+{
+   static int on = -1;
+   if (on < 0)
+      on = getenv("FX_TRACE_TEX") != NULL;
+   return on;
+}
+
 void
 fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 	       GLint internalFormat, GLint width, GLint height, GLint border,
@@ -1865,7 +1899,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    GLboolean fxtcWas = GL_FALSE;           /* [retro3dfx 0.1.92] force only */
    GLsizei fxtcOldW = 0, fxtcOldH = 0;
 
-   if ((TDFX_DEBUG & VERBOSE_TEXTURE) || getenv("FX_TRACE_TEX")) {
+   if ((TDFX_DEBUG & VERBOSE_TEXTURE) || fx_trace_tex()) {
        fprintf(stderr, "fxDDTexImage2D: id=%d int 0x%x  format 0x%x  type 0x%x  %dx%d border=%d\n",
                        texObj->Name, texImage->IntFormat, format, type,
                        texImage->Width, texImage->Height, border);
@@ -1885,7 +1919,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    }
 
    if (!fxIsTexSupported(target, internalFormat, texImage)) {
-      if (getenv("FX_TRACE_TEX")) {
+      if (fx_trace_tex()) {
          fprintf(stderr, "fxDDTexImage2D: UNSUPPORTED int 0x%x fmt 0x%x type 0x%x %dx%d border=%d\n",
                  internalFormat, format, type, texImage->Width, texImage->Height, border);
          fflush(stderr);
