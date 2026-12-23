@@ -35,9 +35,11 @@
  * set up on TMU0 by 0.1.105's single-texture Napalm setup with unit 1's
  * current texture swapped for it (fxnv_p4_setup, as fxsetup.c
  * fxSetupTextureFace swaps a cube face in), and the coordinates that read it,
- * written over unit 1's in the render start (fxnvSpecRenderStart, from fxvb.c
- * fxCheckTexSizes). The lobe is an ALPHA_8 texture: no palette, and the
- * record is not touched.
+ * written over unit 1's in the render start (fxnvSpecRenderStart, from
+ * fxnv_p4_start: the render start a P4 setup puts in front of fxvb.c
+ * fxCheckTexSizes - 0.1.105's own, untouched - which takes itself out at the
+ * first render start of any other state). The lobe is an ALPHA_8 texture: no
+ * palette, and the record is not touched.
  */
 #ifndef FXNVSETUP_H
 #define FXNVSETUP_H
@@ -266,17 +268,25 @@ fxnv_lobe(GLcontext *ctx, int lobe)
    return o;
 }
 
+static void fxnv_p4_start(GLcontext *ctx);
+
 /* fxnvSetupTexture_NoLock, FXD3S_NV_SPEC: the flat mode's lobe on TMU0 - the
  * TMU unit 1's coordinates feed (fxvb.c: the vertex carries unit 1 alone, in
  * its first TMU slot) - through 0.1.105's single-texture Napalm setup with
  * unit 1's current texture swapped for it, then P4's program (fxnvspec.h
  * fxnvs_program: the TMU passes the lobe's alpha, the frame buffer takes the
  * texture alpha). The game's own blend, DST_ALPHA, SRC_ALPHA, does the
- * doubling. No lobe (memory): S1's setup, source alpha 0. */
+ * doubling. No lobe (memory): S1's setup, source alpha 0. [S4 review] P4's
+ * render start goes in front of fxvb.c fxCheckTexSizes here - in the setup,
+ * after fxtris.c fxCheckIsInHardware's leave-software block has put
+ * fxCheckTexSizes back; a state change always sets the texture state up
+ * again (fxdoom3.h fxd3_resetup), and no software draw is ever P4 - so every
+ * P4 render start finds it, and no other draw does any new work. */
 static void
 fxnv_p4_setup(GLcontext *ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
    struct gl_texture_unit *u1 = &ctx->Texture.Unit[1];
    struct gl_texture_object *cur = u1->_Current, *lobe;
    const GLbitfield re = u1->_ReallyEnabled;
@@ -287,6 +297,8 @@ fxnv_p4_setup(GLcontext *ctx)
    GrChipID_t tmu;
 
    fxnv_p4_setups++;
+   if (tnl->Driver.Render.Start == fxCheckTexSizes)
+      tnl->Driver.Render.Start = fxnv_p4_start;
    lobe = fxnv_lobe(ctx, FXNVS_LOBE_FLAT);
    if (!lobe) {
       fxSetupTextureNvZero_NoLock(ctx);
@@ -324,25 +336,23 @@ fxnv_p4_setup(GLcontext *ctx)
                            p.fbi_a.shift, p.fbi_a.invert ? FXTRUE : FXFALSE);
 }
 
-/* P4's coordinates, VB->Size entries (fxnvSpecRenderStart), and the zero
- * corner's: one entry read by every vertex (stride 0) */
-static GLvector4f fxnv_p4_vec, fxnv_p4_zero;
-static GLuint fxnv_p4_cap;
-static GLfloat fxnv_p4_zc[4];
-
-/* fxvb.c fxCheckTexSizes, the render start of a FXD3S_NV_SPEC draw, before
- * the projective check: unit 1's coordinates replaced by the lobe's
- * (fxnvspec.h fxnvs_coord: s, t, 0, q from H, w ignored), as a 4-component
- * array, so the vertices switch to the projective format (SETUP_PTEX: TMU0's
- * own q). The array also stands as unit 0's for this draw: the projective
- * check of a vertex format that carries one unit looks at unit 0's array
- * (fxvbtmp.h check_tex_sizes), and P4 flat does not read unit 0. s and t are
- * written so that the emit, which scales them by TMU0's scale (s0scale, from
- * a texture that is not the lobe - unit 1's current one is the cube), gives
- * the lobe's Glide coordinates. A P4 whose unit 1 is not DOOM 3's
- * normalisation cube, or has fewer than 3 coordinates, reads the table's zero
- * corner at every vertex: source alpha 0, counted (design 3.5, 5.5). */
-void
+/* The render start of a FXD3S_NV_SPEC draw (fxnv_p4_start, before fxvb.c
+ * fxCheckTexSizes and its projective check): unit 1's coordinates replaced by
+ * the lobe's (fxnvspec.h fxnvs_coord: s, t, 0, q from H, w ignored), as a
+ * 4-component array of this context's (fxMesa->nvP4Vec), so the vertices
+ * switch to the projective format (SETUP_PTEX: TMU0's own q). The array also
+ * stands as unit 0's for this draw: the projective check of a vertex format
+ * that carries one unit looks at unit 0's array (fxvbtmp.h check_tex_sizes),
+ * and P4 flat does not read unit 0. [S4 review] The emit multiplies s and t by
+ * TMU0's scale (fxvbtmp.h s0scale), which fxtris.c fxRunPipeline reads from
+ * unit 1's current texture - the cube, which has none - so for this draw it
+ * is the lobe's own, and what it was before goes back once the draw is done
+ * (fxnvSpecDrawn, from fxnvdraw.c fxnv_run): no state of P4's outlives the
+ * draw. A render start that found no scale (0: the last texture fxtris.c read
+ * it from had never been validated) is counted. A P4 whose unit 1 is not DOOM
+ * 3's normalisation cube, or has fewer than 3 coordinates, reads the table's
+ * zero corner at every vertex: source alpha 0, counted (design 3.5, 5.5). */
+static void
 fxnvSpecRenderStart(GLcontext *ctx)
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
@@ -352,7 +362,7 @@ fxnvSpecRenderStart(GLcontext *ctx)
    struct gl_texture_object *lobe = fxMesa->nvLobe[FXNVS_LOBE_FLAT];
    const tfxTexInfo *ti = lobe ? fxTMGetTexInfo(lobe) : NULL;
    const GLuint n = VB->Count;
-   GLvector4f *v = &fxnv_p4_zero;
+   GLvector4f *v = &fxMesa->nvP4Zero;
    int fb = -1;
 
    fxnv_p4_starts++;
@@ -363,47 +373,43 @@ fxnvSpecRenderStart(GLcontext *ctx)
    else if (!cube || cube->Target != GL_TEXTURE_CUBE_MAP_ARB
             || fxcm_kind(cube) != FXCM_KIND_NORM)
       fb = FXNVS_FB_NOTNORM;
-   else if (fxnv_p4_cap < VB->Size) {
-      if (fxnv_p4_cap)
-         _mesa_vector4f_free(&fxnv_p4_vec);
-      _mesa_vector4f_alloc(&fxnv_p4_vec, 0, VB->Size, 32);
-      fxnv_p4_cap = fxnv_p4_vec.storage ? VB->Size : 0;
-      if (!fxnv_p4_cap)
+   else if (fxMesa->nvP4Cap < VB->Size) {
+      if (fxMesa->nvP4Cap)
+         _mesa_vector4f_free(&fxMesa->nvP4Vec);
+      _mesa_vector4f_alloc(&fxMesa->nvP4Vec, 0, VB->Size, 32);
+      fxMesa->nvP4Cap = fxMesa->nvP4Vec.storage ? VB->Size : 0;
+      if (!fxMesa->nvP4Cap)
          fb = FXNVS_FB_NOTABLE;
    }
    if (fb < 0) {
-      GLfloat (*out)[4] = fxnv_p4_vec.data;
+      GLfloat (*out)[4] = fxMesa->nvP4Vec.data;
       const GLubyte *h = (const GLubyte *) in->data;
       const GLfloat k = fxnvs_k(FXNVS_LOBE_FLAT);
-      GLfloat as, at, c[4];
       GLuint i;
-      /* the emit multiplies s by s0scale: s0scale is a power of two, so
-       * s x (lobe's scale / s0scale) x s0scale is s x the lobe's scale, exact */
-      if (!(fxMesa->s0scale > 0.0f) || !(fxMesa->t0scale > 0.0f)) {
-         fxMesa->s0scale = ti->sScale;
-         fxMesa->t0scale = ti->tScale;
-         fxMesa->inv_s0scale = 1.0F / ti->sScale;
-         fxMesa->inv_t0scale = 1.0F / ti->tScale;
+      if (!(fxMesa->s0scale > 0.0f) || !(fxMesa->t0scale > 0.0f))
          fxnv_p4_noscale++;
+      if (!fxMesa->nvP4Put) {
+         fxMesa->nvP4Scale[0] = fxMesa->s0scale;
+         fxMesa->nvP4Scale[1] = fxMesa->t0scale;
+         fxMesa->nvP4Scale[2] = fxMesa->inv_s0scale;
+         fxMesa->nvP4Scale[3] = fxMesa->inv_t0scale;
+         fxMesa->nvP4Put = GL_TRUE;
       }
-      as = ti->sScale * fxMesa->inv_s0scale;
-      at = ti->tScale * fxMesa->inv_t0scale;
-      for (i = 0; i < n; i++, h += in->stride) {
-         fxnvs_coord((const GLfloat *) h, k, c);
-         out[i][0] = c[0] * as;
-         out[i][1] = c[1] * at;
-         out[i][2] = c[2];
-         out[i][3] = c[3];
-      }
-      v = &fxnv_p4_vec;
+      fxMesa->s0scale = ti->sScale;
+      fxMesa->t0scale = ti->tScale;
+      fxMesa->inv_s0scale = 1.0F / ti->sScale;
+      fxMesa->inv_t0scale = 1.0F / ti->tScale;
+      for (i = 0; i < n; i++, h += in->stride)
+         fxnvs_coord((const GLfloat *) h, k, out[i]);
+      v = &fxMesa->nvP4Vec;
       v->size = 4;
       v->flags |= VEC_SIZE_4;
    }
    else {
       fxnv_p4_fb[fb]++;
-      fxnvs_coord_zero(fxnv_p4_zc);
-      v->data = (GLfloat (*)[4]) fxnv_p4_zc;
-      v->start = fxnv_p4_zc;
+      fxnvs_coord_zero(fxMesa->nvP4Zc);
+      v->data = (GLfloat (*)[4]) fxMesa->nvP4Zc;
+      v->start = fxMesa->nvP4Zc;
       v->stride = 0;
       v->size = 4;
       v->flags = VEC_SIZE_4;
@@ -413,8 +419,34 @@ fxnvSpecRenderStart(GLcontext *ctx)
    VB->TexCoordPtr[0] = v;
 }
 
+/* tnl->Driver.Render.Start while a P4 setup has put it there (fxnv_p4_setup):
+ * a P4 draw's coordinates, then 0.1.105's render start; the first render start
+ * of any other state puts fxCheckTexSizes back and runs it */
+static void
+fxnv_p4_start(GLcontext *ctx)
+{
+   if (FX_CONTEXT(ctx)->d3state == FXD3S_NV_SPEC)
+      fxnvSpecRenderStart(ctx);
+   else
+      TNL_CONTEXT(ctx)->Driver.Render.Start = fxCheckTexSizes;
+   fxCheckTexSizes(ctx);
+}
+
+/* fxnvdraw.c fxnv_run, after the pipeline (fxMesa->nvP4Put: a P4 render start
+ * set TMU0's scale to the lobe's): TMU0's scale as it was before that draw */
+void
+fxnvSpecDrawn(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   fxMesa->s0scale = fxMesa->nvP4Scale[0];
+   fxMesa->t0scale = fxMesa->nvP4Scale[1];
+   fxMesa->inv_s0scale = fxMesa->nvP4Scale[2];
+   fxMesa->inv_t0scale = fxMesa->nvP4Scale[3];
+   fxMesa->nvP4Put = GL_FALSE;
+}
+
 /* fxnvdraw.c fxnvDestroy (context teardown, before Mesa frees the shared
- * state: the list is whole): the lobes and the coordinates' array */
+ * state: the list is whole): the lobes and this context's coordinates' array */
 void
 fxnvSpecFree(GLcontext *ctx)
 {
@@ -431,9 +463,9 @@ fxnvSpecFree(GLcontext *ctx)
       else
          _mesa_delete_texture_object(ctx, o);
    }
-   if (fxnv_p4_cap) {
-      _mesa_vector4f_free(&fxnv_p4_vec);
-      fxnv_p4_cap = 0;
+   if (fxMesa->nvP4Cap) {
+      _mesa_vector4f_free(&fxMesa->nvP4Vec);
+      fxMesa->nvP4Cap = 0;
    }
 }
 

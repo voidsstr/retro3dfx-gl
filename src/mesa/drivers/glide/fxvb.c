@@ -681,11 +681,6 @@ void fxCheckTexSizes( GLcontext *ctx )
     * draw (fxMultipass_TwoSide runs the second over the same vertices) */
    if (fxMesa->d3state == FXD3S_DOT3 || fxMesa->d3state == FXD3S_DOT3V)
       fxd3PaletteForDraw(ctx);
-   /* [retro3dfx 0.1.107-nv10 candidate] S4: P4 in the flat mode - unit 1's
-    * coordinates replaced by the lobe's (fxnvsetup.h), before the projective
-    * check below reads them. Only RETROGL_NV10 sets this state. */
-   if (fxMesa->d3state == FXD3S_NV_SPEC)
-      fxnvSpecRenderStart(ctx);
    if (fxMesa->s2split)
       fxs2Begin(ctx);
 

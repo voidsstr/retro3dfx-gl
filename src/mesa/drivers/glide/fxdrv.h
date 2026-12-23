@@ -668,6 +668,17 @@ struct tfxMesaContext
     * fxnv_lobe; fxnvspec.h's lobes 0-3, the flat mode reads 0), freed by
     * fxnvSpecFree. NULL from the context's calloc */
    struct gl_texture_object *nvLobe[4];
+   /* [0.1.107-nv10] S4 review: P4's coordinates (VB->Size entries) and the
+    * zero corner's one entry, this context's own (fxnvsetup.h
+    * fxnvSpecRenderStart; freed by fxnvSpecFree), and TMU0's scale as it was
+    * before a P4 draw set it to the lobe's (s0scale, t0scale, inv_s0scale,
+    * inv_t0scale; nvP4Put while it is held), put back by fxnvdraw.c
+    * fxnv_run once the draw is done. Zero from the context's calloc */
+   GLvector4f nvP4Vec, nvP4Zero;
+   GLuint nvP4Cap;
+   GLfloat nvP4Zc[4];
+   GLfloat nvP4Scale[4];
+   GLboolean nvP4Put;
 };
 
 
@@ -1104,10 +1115,10 @@ extern unsigned long fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_noligh
                      fxnv_p2tint, fxnv_p2_white_n,
                      fxnv_setups[5];   /* [0..3] P1, A, A unpaletted, P3/P5; [4] P2 */
 /* [retro3dfx 0.1.107-nv10 candidate] S4 (fxnvsetup.h, fxnvspec.h): P4 in the
- * flat mode - its coordinates (fxvb.c fxCheckTexSizes, a FXD3S_NV_SPEC draw's
- * render start), the lobes freed (fxnvdraw.c fxnvDestroy), and its counters
- * for the "nv10 p4" line */
-extern void fxnvSpecRenderStart(GLcontext *ctx);
+ * flat mode - TMU0's scale put back once a P4 draw is done (fxnvdraw.c
+ * fxnv_run; the draw's render start set it to the lobe's), the lobes freed
+ * (fxnvdraw.c fxnvDestroy), and its counters for the "nv10 p4" line */
+extern void fxnvSpecDrawn(GLcontext *ctx);
 extern void fxnvSpecFree(GLcontext *ctx);
 extern unsigned long fxnv_p4_setups, fxnv_p4_built, fxnv_p4_loads, fxnv_p4_tmu1,
                      fxnv_p4_starts, fxnv_p4_fb[3], fxnv_p4_noscale;

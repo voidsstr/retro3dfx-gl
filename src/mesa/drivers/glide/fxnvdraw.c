@@ -1173,6 +1173,10 @@ fxnv_run(GLcontext *ctx)
    const unsigned long tinted = fxd3_tinted;
    int nv, act;
    nvd_prev(ctx);
+   /* [S4 review] a P4 draw set TMU0's scale to the lobe's (fxnvsetup.h
+    * fxnvSpecRenderStart): back to what it was */
+   if (fxMesa->nvP4Put)
+      fxnvSpecDrawn(ctx);
    nv = ctx->NVCombine.enabled != 0;
    /* [S3] a P2 under combiners reads no primary colour (its combine is
     * MODULATE by white, fxnvsetup.h fxnv_p2_comb): the render start counted
