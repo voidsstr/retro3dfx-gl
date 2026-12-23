@@ -29,11 +29,22 @@
  * that meet an NV table - the P2 setup (fxsetup.c fxd3_palette_for_setup) and
  * the render start that finds no light (fxsetup.c fxd3PaletteForDraw) - read
  * its kind tag.
+ *
+ * [S4] P4 in the flat mode (fxnvspec.h, FXD3S_NV_SPEC): the lobe table, a
+ * hidden 2D texture made at the first such draw of the context (fxnv_lobe),
+ * set up on TMU0 by 0.1.105's single-texture Napalm setup with unit 1's
+ * current texture swapped for it (fxnv_p4_setup, as fxsetup.c
+ * fxSetupTextureFace swaps a cube face in), and the coordinates that read it,
+ * written over unit 1's in the render start (fxnvSpecRenderStart, from fxvb.c
+ * fxCheckTexSizes). The lobe is an ALPHA_8 texture: no palette, and the
+ * record is not touched.
  */
 #ifndef FXNVSETUP_H
 #define FXNVSETUP_H
 
 #include "fxnvhw.h"
+#include "fxnvspec.h"   /* [S4] P4: the lobes, their coordinates, its state (pure C) */
+#include "teximage.h"   /* [S4] the lobe's level image (_mesa_init_teximage_fields) */
 
 /* ---- fxnvhw.h's mirrors are the real numbers ------------------------------ */
 
@@ -63,6 +74,8 @@ FXNV_CHK(d3mode, FXNVH_D3_OFF == FXD3_OFF && FXNVH_D3_SKIP == FXD3_SKIP
                  && FXNVH_D3_DRAW == FXD3_DRAW && FXNVH_D3_VERTEX == FXD3_VERTEX);
 FXNV_CHK(key, FXD3P_KEY_VALID == FXD3_KEY_VALID && FXD3P_KEY_COHERENT == FXD3_KEY_COHERENT
               && !(FXNVH_PAL_KIND & (FXD3P_KEY_RGB | FXD3P_KEY_VALID | FXD3P_KEY_COHERENT)));
+/* [S4] P4's state (fxnvspec.h) is the driver's, and one more than P3/P5's */
+FXNV_CHK(st_s4, FXNVS_ST_NV_SPEC == FXD3S_NV_SPEC && FXD3S_NV_SPEC == FXD3S_NV_COLOR + 1);
 #undef FXNV_CHK
 
 /* ---- the counters (fxnvdraw.c's totals line) ------------------------------- */
@@ -70,10 +83,19 @@ FXNV_CHK(key, FXD3P_KEY_VALID == FXD3_KEY_VALID && FXD3P_KEY_COHERENT == FXD3_KE
 unsigned long fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight, fxnv_p2tint,
               fxnv_p2_white_n;
 unsigned long fxnv_setups[5];
+/* [S4] P4 in the flat mode: texture setups; lobe tables made; downloads of
+ * the lobe into TMU0 (the first, and each after it was evicted or moved);
+ * setups that found it outside TMU0 afterwards (must be 0); render starts; of
+ * those, the ones at the table's zero corner, per reason (fxnvspec.h
+ * FXNVS_FB_*); render starts that found no texture scale for TMU0 */
+unsigned long fxnv_p4_setups, fxnv_p4_built, fxnv_p4_loads, fxnv_p4_tmu1, fxnv_p4_starts,
+              fxnv_p4_fb[FXNVS_NFB], fxnv_p4_noscale;
 
 /* fxsetup.h: the Napalm texture setups the NV kinds are sourced by */
 static void fxSetupTextureSingleTMUNapalm_NoLock(GLcontext * ctx, GLuint textureset);
 static void fxSetupTextureDoubleTMUNapalm_NoLock(GLcontext * ctx);
+/* fxsetup.c: S1's setup (source alpha 0), for a P4 whose lobe could not be made */
+static void fxSetupTextureNvZero_NoLock(GLcontext * ctx);
 
 /* ---- fxnvhw.h's combines as Glide takes them --------------------------------- */
 
@@ -172,6 +194,249 @@ fxnv_single_tmu(GLcontext *ctx, GLuint u)
    return ti->whichTMU == FX_TMU_BOTH ? FX_TMU0 : ti->whichTMU;
 }
 
+/* ---- [S4] P4 in the flat mode ------------------------------------------------ */
+
+/* lobe's table as a hidden 2D texture of this context, made at its first use:
+ * GL_ALPHA8 (Glide's ALPHA_8), one level, bilinear, clamped (the zero ring
+ * then answers every position outside the table, and W clamping every Hz <= 0);
+ * on the shared list (the eviction walk, as fxcube.c's faces), not in the
+ * name table. NULL when it cannot be made (memory). */
+static struct gl_texture_object *
+fxnv_lobe(GLcontext *ctx, int lobe)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct gl_texture_object *o = fxMesa->nvLobe[lobe];
+   struct gl_texture_image *img = NULL;
+   const GLint n = fxnvs_lobe_size(lobe);
+   const int eager = fxst_eager;
+   GLubyte *tab;
+   GLfloat v;
+
+   if (o)
+      return o;
+   tab = (GLubyte *) MALLOC(n * n);
+   o = tab ? _mesa_new_texture_object(ctx, 0, GL_TEXTURE_2D) : NULL;
+   if (o)
+      img = ctx->Driver.NewTextureImage(ctx);
+   if (!img) {
+      if (o)
+         _mesa_delete_texture_object(ctx, o);
+      if (tab)
+         FREE(tab);
+      return NULL;
+   }
+   fxnvs_table(lobe, tab);
+   o->MinFilter = GL_LINEAR;
+   o->MagFilter = GL_LINEAR;
+   o->WrapS = GL_CLAMP_TO_EDGE;
+   o->WrapT = GL_CLAMP_TO_EDGE;
+   o->BaseLevel = 0;
+   o->MaxLevel = 0;
+   _mesa_save_texture_object(ctx, o);
+   _mesa_set_tex_image(o, GL_TEXTURE_2D, 0, img);
+   _mesa_init_teximage_fields(ctx, GL_TEXTURE_2D, img, n, n, 1, 0, GL_ALPHA8);
+   fxst_eager = 0;               /* downloaded by the setup, into TMU0 */
+   fxDDTexImage2D(ctx, GL_TEXTURE_2D, 0, GL_ALPHA8, n, n, 0, GL_ALPHA, GL_UNSIGNED_BYTE,
+                  tab, &ctx->DefaultPacking, o, img);
+   fxst_eager = eager;
+   FREE(tab);
+   if (!img->Data || !o->DriverData) {
+      _mesa_remove_texture_object(ctx, o);
+      if (o->DriverData)
+         fxDDTexDel(ctx, o);
+      else
+         _mesa_delete_texture_object(ctx, o);
+      return NULL;
+   }
+   if (img->TexFormat) {
+      if (!img->FetchTexelc)
+         img->FetchTexelc = img->TexFormat->FetchTexel2D;
+      if (!img->FetchTexelf)
+         img->FetchTexelf = img->TexFormat->FetchTexel2Df;
+   }
+   v = (GLfloat) GL_LINEAR;
+   fxDDTexParam(ctx, GL_TEXTURE_2D, o, GL_TEXTURE_MIN_FILTER, &v);
+   fxDDTexParam(ctx, GL_TEXTURE_2D, o, GL_TEXTURE_MAG_FILTER, &v);
+   v = (GLfloat) GL_CLAMP_TO_EDGE;
+   fxDDTexParam(ctx, GL_TEXTURE_2D, o, GL_TEXTURE_WRAP_S, &v);
+   fxDDTexParam(ctx, GL_TEXTURE_2D, o, GL_TEXTURE_WRAP_T, &v);
+   _mesa_test_texobj_completeness(ctx, o);
+   fxMesa->nvLobe[lobe] = o;
+   fxnv_p4_built++;
+   return o;
+}
+
+/* fxnvSetupTexture_NoLock, FXD3S_NV_SPEC: the flat mode's lobe on TMU0 - the
+ * TMU unit 1's coordinates feed (fxvb.c: the vertex carries unit 1 alone, in
+ * its first TMU slot) - through 0.1.105's single-texture Napalm setup with
+ * unit 1's current texture swapped for it, then P4's program (fxnvspec.h
+ * fxnvs_program: the TMU passes the lobe's alpha, the frame buffer takes the
+ * texture alpha). The game's own blend, DST_ALPHA, SRC_ALPHA, does the
+ * doubling. No lobe (memory): S1's setup, source alpha 0. */
+static void
+fxnv_p4_setup(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct gl_texture_unit *u1 = &ctx->Texture.Unit[1];
+   struct gl_texture_object *cur = u1->_Current, *lobe;
+   const GLbitfield re = u1->_ReallyEnabled;
+   struct fxnvh_prog p;
+   struct tdfx_combine_alpha_ext al;
+   struct tdfx_combine_color_ext co;
+   tfxTexInfo *ti;
+   GrChipID_t tmu;
+
+   fxnv_p4_setups++;
+   lobe = fxnv_lobe(ctx, FXNVS_LOBE_FLAT);
+   if (!lobe) {
+      fxSetupTextureNvZero_NoLock(ctx);
+      return;
+   }
+   fxnvs_program(FXNVS_ST_NV_SPEC, FXNVM_V_NONE, 0, &p);
+   ti = fxTMGetTexInfo(lobe);
+   fxTexValidate(ctx, lobe);
+   /* in TMU0, where unit 1's coordinates go (no pin: every P4 setup marks it
+    * used, and one evicted in between comes back here) */
+   if (ti->isInTM && ti->whichTMU != FX_TMU0)
+      fxTMMoveOutTM(fxMesa, lobe);
+   if (!ti->isInTM) {
+      fxTMMoveInTM_NoLock(fxMesa, lobe, FX_TMU0);
+      fxnv_p4_loads++;
+   }
+   u1->_Current = lobe;
+   u1->_ReallyEnabled = TEXTURE_2D_BIT;
+   fxSetupTextureSingleTMUNapalm_NoLock(ctx, 1);
+   u1->_Current = cur;
+   u1->_ReallyEnabled = re;
+   tmu = ti->whichTMU == FX_TMU_BOTH ? FX_TMU0 : ti->whichTMU;
+   if (tmu != FX_TMU0)
+      fxnv_p4_tmu1++;
+   fxnv_ext_alpha(&al, &p.up_a);
+   fxnv_ext_color(&co, &p.up_c);
+   fx_sh_grTexCombineExtPair(fxMesa, tmu, &al, &co);
+   fx_sh_grColorCombineExt(fxMesa, p.fbi_c.a, p.fbi_c.a_mode, p.fbi_c.b, p.fbi_c.b_mode,
+                           p.fbi_c.c, p.fbi_c.c_invert ? FXTRUE : FXFALSE,
+                           p.fbi_c.d, p.fbi_c.d_invert ? FXTRUE : FXFALSE,
+                           p.fbi_c.shift, p.fbi_c.invert ? FXTRUE : FXFALSE);
+   fx_sh_grAlphaCombineExt(fxMesa, p.fbi_a.a, p.fbi_a.a_mode, p.fbi_a.b, p.fbi_a.b_mode,
+                           p.fbi_a.c, p.fbi_a.c_invert ? FXTRUE : FXFALSE,
+                           p.fbi_a.d, p.fbi_a.d_invert ? FXTRUE : FXFALSE,
+                           p.fbi_a.shift, p.fbi_a.invert ? FXTRUE : FXFALSE);
+}
+
+/* P4's coordinates, VB->Size entries (fxnvSpecRenderStart), and the zero
+ * corner's: one entry read by every vertex (stride 0) */
+static GLvector4f fxnv_p4_vec, fxnv_p4_zero;
+static GLuint fxnv_p4_cap;
+static GLfloat fxnv_p4_zc[4];
+
+/* fxvb.c fxCheckTexSizes, the render start of a FXD3S_NV_SPEC draw, before
+ * the projective check: unit 1's coordinates replaced by the lobe's
+ * (fxnvspec.h fxnvs_coord: s, t, 0, q from H, w ignored), as a 4-component
+ * array, so the vertices switch to the projective format (SETUP_PTEX: TMU0's
+ * own q). The array also stands as unit 0's for this draw: the projective
+ * check of a vertex format that carries one unit looks at unit 0's array
+ * (fxvbtmp.h check_tex_sizes), and P4 flat does not read unit 0. s and t are
+ * written so that the emit, which scales them by TMU0's scale (s0scale, from
+ * a texture that is not the lobe - unit 1's current one is the cube), gives
+ * the lobe's Glide coordinates. A P4 whose unit 1 is not DOOM 3's
+ * normalisation cube, or has fewer than 3 coordinates, reads the table's zero
+ * corner at every vertex: source alpha 0, counted (design 3.5, 5.5). */
+void
+fxnvSpecRenderStart(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+   const GLvector4f *in = VB->TexCoordPtr[1];
+   const struct gl_texture_object *cube = ctx->Texture.Unit[1]._Current;
+   struct gl_texture_object *lobe = fxMesa->nvLobe[FXNVS_LOBE_FLAT];
+   const tfxTexInfo *ti = lobe ? fxTMGetTexInfo(lobe) : NULL;
+   const GLuint n = VB->Count;
+   GLvector4f *v = &fxnv_p4_zero;
+   int fb = -1;
+
+   fxnv_p4_starts++;
+   if (!ti || !ti->validated)
+      fb = FXNVS_FB_NOTABLE;    /* the setup drew S1's rule: untextured, source alpha 0 */
+   else if (!in || in->size < 3)
+      fb = FXNVS_FB_SIZE;
+   else if (!cube || cube->Target != GL_TEXTURE_CUBE_MAP_ARB
+            || fxcm_kind(cube) != FXCM_KIND_NORM)
+      fb = FXNVS_FB_NOTNORM;
+   else if (fxnv_p4_cap < VB->Size) {
+      if (fxnv_p4_cap)
+         _mesa_vector4f_free(&fxnv_p4_vec);
+      _mesa_vector4f_alloc(&fxnv_p4_vec, 0, VB->Size, 32);
+      fxnv_p4_cap = fxnv_p4_vec.storage ? VB->Size : 0;
+      if (!fxnv_p4_cap)
+         fb = FXNVS_FB_NOTABLE;
+   }
+   if (fb < 0) {
+      GLfloat (*out)[4] = fxnv_p4_vec.data;
+      const GLubyte *h = (const GLubyte *) in->data;
+      const GLfloat k = fxnvs_k(FXNVS_LOBE_FLAT);
+      GLfloat as, at, c[4];
+      GLuint i;
+      /* the emit multiplies s by s0scale: s0scale is a power of two, so
+       * s x (lobe's scale / s0scale) x s0scale is s x the lobe's scale, exact */
+      if (!(fxMesa->s0scale > 0.0f) || !(fxMesa->t0scale > 0.0f)) {
+         fxMesa->s0scale = ti->sScale;
+         fxMesa->t0scale = ti->tScale;
+         fxMesa->inv_s0scale = 1.0F / ti->sScale;
+         fxMesa->inv_t0scale = 1.0F / ti->tScale;
+         fxnv_p4_noscale++;
+      }
+      as = ti->sScale * fxMesa->inv_s0scale;
+      at = ti->tScale * fxMesa->inv_t0scale;
+      for (i = 0; i < n; i++, h += in->stride) {
+         fxnvs_coord((const GLfloat *) h, k, c);
+         out[i][0] = c[0] * as;
+         out[i][1] = c[1] * at;
+         out[i][2] = c[2];
+         out[i][3] = c[3];
+      }
+      v = &fxnv_p4_vec;
+      v->size = 4;
+      v->flags |= VEC_SIZE_4;
+   }
+   else {
+      fxnv_p4_fb[fb]++;
+      fxnvs_coord_zero(fxnv_p4_zc);
+      v->data = (GLfloat (*)[4]) fxnv_p4_zc;
+      v->start = fxnv_p4_zc;
+      v->stride = 0;
+      v->size = 4;
+      v->flags = VEC_SIZE_4;
+   }
+   v->count = n;
+   VB->TexCoordPtr[1] = v;
+   VB->TexCoordPtr[0] = v;
+}
+
+/* fxnvdraw.c fxnvDestroy (context teardown, before Mesa frees the shared
+ * state: the list is whole): the lobes and the coordinates' array */
+void
+fxnvSpecFree(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   int i;
+   for (i = 0; i < FXNVS_NLOBES; i++) {
+      struct gl_texture_object *o = fxMesa->nvLobe[i];
+      if (!o)
+         continue;
+      fxMesa->nvLobe[i] = NULL;
+      _mesa_remove_texture_object(ctx, o);
+      if (o->DriverData)
+         fxDDTexDel(ctx, o);      /* texture memory, driver data, images, object */
+      else
+         _mesa_delete_texture_object(ctx, o);
+   }
+   if (fxnv_p4_cap) {
+      _mesa_vector4f_free(&fxnv_p4_vec);
+      fxnv_p4_cap = 0;
+   }
+}
+
 static void
 fxnvSetupTexture_NoLock(GLcontext *ctx)
 {
@@ -182,6 +447,10 @@ fxnvSetupTexture_NoLock(GLcontext *ctx)
    struct tdfx_combine_alpha_ext al;
    struct tdfx_combine_color_ext co;
 
+   if (st == FXD3S_NV_SPEC) {     /* [S4] P4 in the flat mode: the lobe (below) */
+      fxnv_p4_setup(ctx);
+      return;
+   }
    if (!fxnvh_program(st, m ? m->variant : FXNVM_V_NONE, 0, &p))
       return;   /* not reached: fx_check_IsInHardware sets only states with one */
    fxnv_setups[st - FXD3S_NV_FALLOFF]++;

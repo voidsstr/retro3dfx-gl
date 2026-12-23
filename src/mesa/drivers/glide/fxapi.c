@@ -1130,11 +1130,12 @@ fxMesaCreateContext(GLuint win,
             ? "GL_NV_register_combiners not advertised, none of its entry points installed"
               " (0.1.105)"
             : fxnv10_advertise(fxnv10_mode_cur, fxem_scope, nv_cube, nv_dot3)
-            ? "GL_NV_register_combiners ADVERTISED. S3: every draw under combiners is"
+            ? "GL_NV_register_combiners ADVERTISED. S4: every draw under combiners is"
               " classified and counted (fxnvmatch.h); P1, A and P3/P5 are drawn with programs"
-              " of their own and P2 as the DOT3 pass (fxnvhw.h); P4 and any unknown program"
-              " are not yet: one that writes R, G or B is dropped, any other is drawn"
-              " untextured with source alpha 0"
+              " of their own and P2 as the DOT3 pass (fxnvhw.h), and P4 in the flat mode"
+              " with the true lobe (fxnvspec.h); P4 in the other modes and any unknown"
+              " program are not yet: one that writes R, G or B is dropped, any other is"
+              " drawn untextured with source alpha 0"
             : !fxem_scope
             ? "GL_NV_register_combiners not advertised (out of scope); its entry points raise"
               " GL_INVALID_OPERATION"

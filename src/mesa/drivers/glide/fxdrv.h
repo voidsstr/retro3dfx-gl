@@ -664,6 +664,10 @@ struct tfxMesaContext
    GLuint d3palDot3Key;
    int d3palNvLq[3];
    GLuint nvSerial;
+   /* [0.1.107-nv10] S4, P4: the lobe tables made so far (fxnvsetup.h
+    * fxnv_lobe; fxnvspec.h's lobes 0-3, the flat mode reads 0), freed by
+    * fxnvSpecFree. NULL from the context's calloc */
+   struct gl_texture_object *nvLobe[4];
 };
 
 
@@ -1012,6 +1016,8 @@ extern int TDFX_DEBUG;
 #define FXD3S_NV_AMB     7
 #define FXD3S_NV_AMBV    8
 #define FXD3S_NV_COLOR   9
+/* [0.1.107-nv10] S4: P4 in the flat mode, the true lobe (fxnvspec.h) */
+#define FXD3S_NV_SPEC   10
 /* every NV state (S2: FXD3S_NV_ZERO only; S3: and the four above):
  * fx_check_IsInHardware's texture rules exempt them all (design 5.4) */
 #define FXD3S_IS_NV(st) ((st) >= FXD3S_NV_ZERO)
@@ -1097,6 +1103,14 @@ extern GLboolean fxnvVertexUnits(GLcontext *ctx);
 extern unsigned long fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight,
                      fxnv_p2tint, fxnv_p2_white_n,
                      fxnv_setups[5];   /* [0..3] P1, A, A unpaletted, P3/P5; [4] P2 */
+/* [retro3dfx 0.1.107-nv10 candidate] S4 (fxnvsetup.h, fxnvspec.h): P4 in the
+ * flat mode - its coordinates (fxvb.c fxCheckTexSizes, a FXD3S_NV_SPEC draw's
+ * render start), the lobes freed (fxnvdraw.c fxnvDestroy), and its counters
+ * for the "nv10 p4" line */
+extern void fxnvSpecRenderStart(GLcontext *ctx);
+extern void fxnvSpecFree(GLcontext *ctx);
+extern unsigned long fxnv_p4_setups, fxnv_p4_built, fxnv_p4_loads, fxnv_p4_tmu1,
+                     fxnv_p4_starts, fxnv_p4_fb[3], fxnv_p4_noscale;
 extern void fxd3PaletteForDraw(GLcontext *ctx);
 extern GLboolean fxMultipass_TwoSide(GLcontext *ctx, GLuint pass);
 extern void fxs2Begin(GLcontext *ctx);

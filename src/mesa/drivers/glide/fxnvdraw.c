@@ -27,7 +27,9 @@
  * untextured with source alpha 0 (FXD3S_NV_ZERO). [S3] fxnvHwState then
  * decides the draw's state (fxnvhw.h fxnvh_state): P1, A and P3/P5 get
  * programs of their own (fxnvsetup.h), P2 0.1.105's DOT3 pass, and P4 and
- * any unknown program S1's rule still. Counts are per pipeline
+ * any unknown program S1's rule still. [S4] In the flat mode P4 is drawn
+ * with the true lobe (fxnvspec.h, fxnvs_state); in the other modes, and any
+ * unknown program, S1's rule. Counts are per pipeline
  * run: fxnv_run wraps the TNL module's RunPipeline (fxtris.c fxRunPipeline),
  * so a draw the TNL module cuts into pieces counts once per piece.
  *
@@ -69,6 +71,7 @@
 #include "fxdrv.h"
 #include "fxnvmatch.h"
 #include "fxnvhw.h"      /* [S3] fxnvh_state: the state a kind is drawn with */
+#include "fxnvspec.h"    /* [S4] fxnvs_state: P4 in the flat mode, and the others' */
 #include "fxrlog.h"
 
 /* ---- the counts (process-wide, as S1's) ----------------------------------- */
@@ -78,7 +81,8 @@ static unsigned long nvd_kind[FXNVM_NKINDS];
 static unsigned long nvd_var[FXNVM_NVARIANTS];   /* COLOR draws by V */
 static unsigned long nvd_why[FXNVM_NWHY];
 static unsigned long nvd_zero, nvd_drop, nvd_rm, nvd_sw, nvd_odd, nvd_nomem;
-static unsigned long nvd_prog[6];                /* [S3] drawn with a program: nvd_act's 6..11 */
+static unsigned long nvd_prog[7];                /* [S3] drawn with a program: nvd_act's 6..11,
+                                                    * [S4] and 12 */
 static unsigned long nvd_soft, nvd_softdrop;     /* draws: a converted fallback */
 static unsigned long nvd_lookups, nvd_misses;    /* the matcher's, destroyed contexts */
 #define NVD_UNK 8
@@ -1034,7 +1038,7 @@ nvd_unknown(unsigned int h)
  * select, software (never under combiners), drawn (combiners off), a state
  * no draw under combiners takes; [S3] drawn with a program of the card's: P1,
  * A (the bump map paletted), A (unpaletted), P3/P5, P2 (0.1.105's DOT3 pass),
- * P2 per vertex (its DOT3V) */
+ * P2 per vertex (its DOT3V); [S4] P4 with the flat mode's lobe */
 #define NVD_ZERO 0
 #define NVD_DROP 1
 #define NVD_RM 2
@@ -1047,6 +1051,7 @@ nvd_unknown(unsigned int h)
 #define NVD_P35 9
 #define NVD_P2 10
 #define NVD_P2V 11
+#define NVD_P4 12
 
 static int
 nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
@@ -1062,6 +1067,7 @@ nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
    case FXD3S_NV_AMB:     return NVD_A;
    case FXD3S_NV_AMBV:    return NVD_AV;
    case FXD3S_NV_COLOR:   return NVD_P35;
+   case FXD3S_NV_SPEC:    return NVD_P4;
    default:               break;
    }
    /* P2 is the DOT3 pass under combiners (combiners off, a DOT3 draw is
@@ -1074,7 +1080,7 @@ nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
 }
 
 static const char *const nvd_actname[] = { "zero", "drop", "rm", "sw", "hw", "?",
-                                           "p1", "a", "av", "p35", "p2", "p2v" };
+                                           "p1", "a", "av", "p35", "p2", "p2v", "p4" };
 
 static void
 nvd_count(fxMesaContext fxMesa, int act)
@@ -1099,6 +1105,7 @@ nvd_count(fxMesaContext fxMesa, int act)
    case NVD_RM:   nvd_rm++; break;
    case NVD_SW:   nvd_sw++; break;
    case NVD_P1: case NVD_A: case NVD_AV: case NVD_P35: case NVD_P2: case NVD_P2V:
+   case NVD_P4:
       nvd_prog[act - NVD_P1]++;
       break;
    default:       nvd_odd++; break;
@@ -1255,7 +1262,8 @@ fxnvHwState(GLcontext *ctx, GLuint *why)
    in.shared = fxMesa->haveGlobalPaletteTexture != 0;
    in.d3mode = fxd3_mode_cur;
    in.rgb = fxnv_s1_fallback(m[RCOMP], m[GCOMP], m[BCOMP]) == FXNV_S1_DROP;
-   st = fxnvh_state(&in, &w);
+   /* [S4] P4 in the flat mode (fxnvspec.h); every other state fxnvhw.h's */
+   st = fxnvs_state(&in, fxnv10_mode_cur == FXNV_FLAT ? FXNVS_P4_FLAT : FXNVS_P4_ZERO, &w);
    *why = w;
    if (ctx->NVCombine.serial != fxMesa->nvSerial) {
       fxMesa->nvSerial = ctx->NVCombine.serial;
@@ -1268,7 +1276,7 @@ fxnvHwState(GLcontext *ctx, GLuint *why)
 GLuint
 fxnvEmitUnits(GLuint st, GLuint enabled)
 {
-   return fxnvh_emit_units((int) st, enabled);
+   return fxnvs_emit_units((int) st, enabled);
 }
 
 /* fxtris.c fxCheckIsInHardware, under combiners: the bits the check raised
@@ -1364,8 +1372,9 @@ fxnvDestroy(fxMesaContext fxMesa)
          nvt_add(&u, "%s%08x x%lu", i ? ", " : "", nvd_unk_hash[i], nvd_unk_n[i]);
       if (nvd_unk_other)
          nvt_add(&u, " (+%lu draw(s) of later ones)", nvd_unk_other);
-      rgl_log("nv10 totals: RETROGL_NV10=%s (S3: P1, P2, A and P3/P5 drawn by programs of "
-              "their own - the next line; P4 and unknown programs by S1's rule) - %lu draw(s) "
+      rgl_log("nv10 totals: RETROGL_NV10=%s (S4: P1, P2, A, P3/P5 and, in the flat mode, P4 "
+              "drawn by programs of their own - the next two lines; unknown programs, and P4 "
+              "in the other modes, by S1's rule) - %lu draw(s) "
               "under combiners: falloff %lu, bump_l %lu, spec "
               "%lu, amb %lu, color %lu (modulate %lu, inverse %lu, ignore %lu), unknown %lu; "
               "why: s2 %lu, form %lu, unit0 %lu, unit1 %lu, soft %lu; drawn with source alpha 0 "
@@ -1397,11 +1406,23 @@ fxnvDestroy(fxMesaContext fxMesa)
               fxnv_setups[0], fxnv_setups[1], fxnv_setups[2], fxnv_setups[3], fxnv_setups[4],
               fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight, fxnv_p2_white_n,
               fxnv_p2tint);
+      /* [S4] P4 in the flat mode (fxnvspec.h, fxnvsetup.h) */
+      rgl_log("nv10 p4: drawn %lu (the flat mode's true lobe); texture setups %lu; lobe tables "
+              "made %lu; lobe downloads into TMU0 %lu (the first, and each after an eviction); "
+              "setups that left it outside TMU0 %lu (must be 0); render starts %lu, of those at "
+              "the table's zero corner (source alpha 0): unit 1 not the normalisation cube %lu, "
+              "fewer than 3 coordinates %lu, no table %lu; render starts with no TMU0 scale %lu",
+              nvd_prog[6], fxnv_p4_setups, fxnv_p4_built, fxnv_p4_loads, fxnv_p4_tmu1,
+              fxnv_p4_starts, fxnv_p4_fb[FXNVS_FB_NOTNORM], fxnv_p4_fb[FXNVS_FB_SIZE],
+              fxnv_p4_fb[FXNVS_FB_NOTABLE], fxnv_p4_noscale);
    }
    if (c) {
       FREE(c);
       fxMesa->nvm = NULL;
    }
+   /* [S4] the lobes (the shared texture list is still whole here) */
+   if (fxMesa->glCtx)
+      fxnvSpecFree(fxMesa->glCtx);
    if (nvt_f && !nvt_cut) {
       char b[64];
       _snprintf(b, sizeof(b), "destroy context %d", nvt_ctxno(fxMesa->glCtx));
