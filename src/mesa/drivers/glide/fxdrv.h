@@ -560,14 +560,6 @@ struct tfxMesaContext
    GLboolean haveZBuffer;
    GLboolean haveDoubleBuffer;
    GLboolean haveGlobalPaletteTexture;
-   /* [retro3dfx 0.1.106 I4] lodBiasSet[u]: the application has set a
-    * GL_TEXTURE_LOD_BIAS_EXT on texture unit u in this context (fxDDTexEnv);
-    * from then on that unit's own bias is the one its TMU gets (fxlodbias.h) */
-   GLboolean lodBiasSet[2];
-   /* lodBiasWritten: fxSetupLodBias has sent a grTexLodBiasValue in this
-    * context. Until it has, a shadow reset leaves the board's open-time bias
-    * in every TMU (fxlodbias.h fxlb_changed), so nothing is written */
-   GLboolean lodBiasWritten;
 
    /* [retro3dfx 0.1.93] DOOM 3-class emulation (fxdoom3.h). d3state is what
     * fx_check_IsInHardware decided for the current state: FXD3S_NONE, a DOT3
@@ -642,6 +634,19 @@ struct tfxMesaContext
 
    int colDepth;
    GLboolean fsaa;
+   /* [retro3dfx 0.1.106 I4] lodBiasSet[u]: the application has set a
+    * GL_TEXTURE_LOD_BIAS_EXT on texture unit u in this context (fxDDTexEnv);
+    * from then on that unit's own bias is the one its TMU gets (fxlodbias.h) */
+   GLboolean lodBiasSet[2];
+   /* lodBiasWritten: fxSetupLodBias has sent a grTexLodBiasValue in this
+    * context. Until it has, a shadow reset leaves the board's open-time bias
+    * in every TMU (fxlodbias.h fxlb_changed), so nothing is written.
+    * [0.1.106] Both sit in the three bytes of padding after fsaa, so no
+    * field of 0.1.105's context moves. 0.1.106-quality declared them after
+    * haveGlobalPaletteTexture, where two bytes of padding could not hold
+    * three, and every later field moved 4 bytes (40 fields, five of them
+    * onto the next 64-byte line; perf_1223/icd0106 checks/ctxlayout.py). */
+   GLboolean lodBiasWritten;
 
    /* Glide (per card) capabilities. These get mirrored
     * from `glbHWConfig' when creating a new context...
@@ -661,6 +666,9 @@ struct tfxMesaContext
 
 extern void fxSetupFXUnits(GLcontext *);
 extern void fxSetupShadowReset(void); /* [retro3dfx] drop Glide state shadow */
+/* [retro3dfx 0.1.106] fxDDTexEnv: the application set a LOD bias - every
+ * TMU's next setup runs the bias rule (fxsetup.c fxSetupLodBias) */
+extern void fxSetupLodBiasChanged(void);
 
 /* [retro3dfx 0.1.88] RETROGL_EXT_SHADOW / RETROGL_EAGER_TEX (fxstatetex.h;
  * defined in fxsetup.c, read once at the first board open: -1 = not read yet,

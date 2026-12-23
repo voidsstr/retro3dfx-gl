@@ -290,6 +290,9 @@ fxDDTexEnv(GLcontext * ctx, GLenum target, GLenum pname,
     * fxSetupLodBias, the rule in fxlodbias.h: the application's bias wins). */
    if (pname == GL_TEXTURE_LOD_BIAS_EXT) {
       const GLuint u = ctx->Texture.CurrentUnit;
+      /* [0.1.106] the next setup of every TMU runs the bias rule again
+       * (fxsetup.c fxSetupLodBias's exit) */
+      fxSetupLodBiasChanged();
       if (u < 2 && !fxMesa->lodBiasSet[u]) {
          fxMesa->lodBiasSet[u] = GL_TRUE;
          /* once per unit and context: a frame that differs from 0.1.105's in

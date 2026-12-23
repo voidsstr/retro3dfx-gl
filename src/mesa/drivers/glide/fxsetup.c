@@ -74,6 +74,12 @@ static struct {
     * bits (fxlodbias.h fxlb_changed; fxSetupLodBias) - 32 bits, the width of
     * a float, which FxU32 (unsigned long) is not on every host */
    unsigned int sh_lodbias[2];
+   /* [retro3dfx 0.1.106] sh_lbidle[t]: the context whose LOD bias setups of
+    * TMU t would write nothing and change nothing, until one of these drops
+    * it: a write of any TMU's bias, fxSetupLodBiasChanged (the application
+    * set a bias) or the memset above (which leaves no context here). See
+    * fxSetupLodBias. */
+   void *sh_lbidle[2];
 } fxShadow;
 
 /* [retro3dfx] FX_PROFILE=1 per-frame instrumentation.
@@ -965,23 +971,68 @@ fxForcedLodBias(fxMesaContext fxMesa)
  * or grGlideSetState, and nothing else in the ICD writes a TMU's bias). Until
  * the context has written a bias, a dropped shadow is the open-time bias
  * (fxlb_changed), so a context that asks for no bias writes none at all, as
- * 0.1.104 did - on every board, whatever its Glide opens with. */
+ * 0.1.104 did - on every board, whatever its Glide opens with.
+ *
+ * [retro3dfx 0.1.106] fxSetupLodBiasRule is that rule. fxSetupLodBias (below)
+ * skips it where it would do nothing at all: for an idle context - no unit
+ * has an application bias, nothing is forced, no bias was written - the rule
+ * picks the open bias whatever unit a TMU samples, and once a run of it for
+ * TMU t has written nothing, t's shadow holds that bias. Every later run for
+ * t then writes nothing and changes nothing - fxlb_changed turns only the
+ * reset value into the open bias, and t's shadow no longer holds it - until
+ * something changes what the rule sees: a bias written to a TMU (by any
+ * context), a shadow reset, or the application setting a bias (fxDDTexEnv).
+ * Each of those drops sh_lbidle. Nothing else the rule reads changes in a
+ * context's life: lodBiasWritten is set only here, the board type and
+ * MaxTextureLodBias are fixed, and the forced bias is too (FX_LOD_BIAS and
+ * RETROGL_AA_LOD_BIAS are read once, before the first setup; fsaa is set when
+ * the context is created). So the exit leaves out only calls that would have
+ * done nothing, with or without a context switch in between
+ * (tests/native/test_icd_lodbias_exit.c runs both versions through every
+ * case and compares every grTexLodBiasValue) - and such a setup costs a load
+ * and a branch instead of the rule, which 0.1.106-quality ran at every
+ * texture setup. (Skipping it for the whole idle context instead would skip
+ * the reset-to-open step above for a TMU not set up yet, and that TMU's
+ * first setup after the context's first write would write again.) */
+static void fxSetupLodBiasRule(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+   __attribute__((__noinline__));
+
 static void
-fxSetupLodBias(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+fxSetupLodBiasRule(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
 {
    GLcontext *ctx = fxMesa->glCtx;
    const float open = fxlb_open_bias(fxMesa->type >= GR_SSTTYPE_Voodoo4);
+   const float forced = fxForcedLodBias(fxMesa);
    const int app_set = unit < 2 && fxMesa->lodBiasSet[unit];
    const float bias = fxlb_pick(app_set,
                                 app_set ? ctx->Texture.Unit[unit].LodBias : 0.0f,
-                                fxForcedLodBias(fxMesa),
+                                forced,
                                 (float) ctx->Const.MaxTextureLodBias, open);
 
    if (tmu < 2 && !fxlb_changed(&fxShadow.sh_lodbias[tmu], bias, open,
-                                !fxMesa->lodBiasWritten))
+                                !fxMesa->lodBiasWritten)) {
+      if (!fxMesa->lodBiasSet[0] && !fxMesa->lodBiasSet[1] &&
+          forced == 0.0f && !fxMesa->lodBiasWritten)
+         fxShadow.sh_lbidle[tmu] = fxMesa;   /* idle: t's later setups are no-ops */
       return;
+   }
    fxMesa->lodBiasWritten = GL_TRUE;
+   fxShadow.sh_lbidle[0] = fxShadow.sh_lbidle[1] = NULL;
    grTexLodBiasValue(tmu, bias);
+}
+
+static __inline void
+fxSetupLodBias(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+{
+   if (tmu < 2 && fxShadow.sh_lbidle[tmu] == (void *) fxMesa)
+      return;
+   fxSetupLodBiasRule(fxMesa, tmu, unit);
+}
+
+void
+fxSetupLodBiasChanged(void)
+{
+   fxShadow.sh_lbidle[0] = fxShadow.sh_lbidle[1] = NULL;
 }
 
 static void
