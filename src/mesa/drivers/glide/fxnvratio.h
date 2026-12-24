@@ -63,7 +63,10 @@
  * its length, up to 1.0097, takes 0.9 of them (f > 0 needs x above 0.8536,
  * cos 31.4, which a unit normal and an H 1.01 long reach out to 32.3
  * degrees, fxnvr_lit_deg), its direction - quantised to 8 bits, interpolated
- * between texels - well under one degree.
+ * between texels, clamped at a face's edge - well under one degree: a 32 x 32
+ * model of the cube read GL's way finds a culled pair nvref lights at the
+ * faces' edges with a margin of 1.25 degrees and none with 1.3 (retro-agent
+ * tests/native/test_icd_nv10_ratio.c the_cull_against_doom3s_cube).
  *
  * The G table (design 3.5): each entry's top six bits = round(63 G / s), the
  * byte written v6 << 2 in every channel (the 6666 table keeps six bits; the
@@ -83,10 +86,20 @@
  *    degree tilt bins, 64 azimuths) on a 0.5-degree curve. An azimuth mean
  *    depends on a normal's tilt alone, so the palette's azimuths drop out, and
  *    the law is the limit of a dense palette; no palette is read, and a map
- *    with its own palette gets the same classes. The table is 64 x 64 over
- *    [-tan 80, tan 80]^2 at the lobes' texel centres, its outer ring 0. A
- *    paletted map takes the class whose E(0) is nearest its own (its base
- *    level's index histogram, 255 not counted), as the design says.
+ *    with its own palette gets the same classes. A paletted map takes the
+ *    class whose E(0) is nearest its own (its base level's index histogram,
+ *    255 not counted), as the design says.
+ *  - the class tables: the design makes them 64 x 64 over [-tan 80, tan 80]^2;
+ *    there a texel is 10 degrees wide at the axis, and the bilinear read at a
+ *    class's peak averages texels 7 degrees off it - 13.5 LSB low for the
+ *    10-degree class, 6.2 for the 20-degree one (S5's review). Here each is
+ *    256 x 256 over [-R_c, R_c]^2, R_c = tan(min(theta_c + 3, 80)) as the
+ *    lobes' half-widths (design 3.5) with theta_c the last angle where the
+ *    class's 255 E is 0.5 or more - 52, 73.5, 80 and 80 degrees - at the
+ *    lobes' texel centres, its outer ring 0: every class's read within 0.55
+ *    LSB of its curve where E > 0.1, the design's 0.7 (tests/native
+ *    test_icd_nv10_ratio.c the_class_tables_resolve_their_peaks). 64 KB a
+ *    class on TMU0, 256 KB for the four.
  */
 #ifndef FXNVRATIO_H
 #define FXNVRATIO_H
@@ -485,8 +498,8 @@ fxnvr_texel_tilt(int r, int g, int b)
 
 #define FXNVR_NCLASS      4
 #define FXNVR_CLASS_UNPAL 1         /* the 20-degree class: unpaletted maps (design 3.5) */
-#define FXNVR_CLASS_SIZE  64
-#define FXNVR_EFF_DEG     80.0      /* the table's half-width: tan 80 */
+#define FXNVR_CLASS_SIZE  256       /* a class table's side (the design's 64 blurs the peak) */
+#define FXNVR_EFF_DEG     80.0      /* the widest half-width: tan 80, the lobes' cap */
 #define FXNVR_TILT_CAP    70.0      /* degrees, as the design's model caps the law */
 #define FXNVR_NBETA       140       /* 0.5-degree tilt bins over [0, 70); then the cap */
 #define FXNVR_NPHI        64        /* azimuth midpoints over [0, pi) */
@@ -610,41 +623,55 @@ fxnvr_curve_at(const float curve[FXNVR_CURVE_N], double th)
    return curve[i] + (g - (double) i) * (curve[i + 1] - curve[i]);
 }
 
-/* the effective table's half-width R = tan 80, and its coordinates' k = 1/(2R) */
+/* class c's table half-width (degrees): theta_c + 3, capped at 80, theta_c the
+ * last point of its curve where 255 E >= 0.5 - 49, 70.5, 89.5 and 90 degrees
+ * (tests/native test_icd_nv10_ratio.c the_effective_classes derives them from
+ * the curves); beyond theta_c the class rounds to 0, as the outer ring does */
 static __inline double
-fxnvr_R_eff(void)
+fxnvr_class_deg(int c)
 {
-   return tan(FXNVR_EFF_DEG * (FXNVS_PI / 180.0));
+   return c == 0 ? 52.0 : c == 1 ? 73.5 : FXNVR_EFF_DEG;
+}
+
+/* class c's half-width R_c, and its coordinates' k = 1/(2 R_c) */
+static __inline double
+fxnvr_R_cls(int c)
+{
+   return tan(fxnvr_class_deg(c) * (FXNVS_PI / 180.0));
 }
 
 static __inline float
-fxnvr_k_eff(void)
+fxnvr_k_cls(int c)
 {
-   return (float) (1.0 / (2.0 * fxnvr_R_eff()));
+   return (float) (1.0 / (2.0 * fxnvr_R_cls(c)));
 }
 
-/* a class table from its curve: 64 x 64 bytes, row j = v, column i = u, round(255
- * E(theta)) at the lobes' texel centres (fxnvspec.h fxnvs_table), the outer
- * ring 0 */
+/* class c's table from its curve: 256 x 256 bytes, row j = v, column i = u,
+ * round(255 E(theta)) at the lobes' texel centres over [-R_c, R_c]^2 (fxnvspec.h
+ * fxnvs_table), the outer ring 0. E depends on u^2 + v^2 alone, and u at
+ * column n - 1 - i is -u at column i, so one octant is computed (i <= j < n/2:
+ * 8,256 of the 65,536 texels) and written to its eight mirror images */
 static __inline void
-fxnvr_class_table(const float curve[FXNVR_CURVE_N], unsigned char *out)
+fxnvr_class_table(const float curve[FXNVR_CURVE_N], int c, unsigned char *out)
 {
-   const int n = FXNVR_CLASS_SIZE;
-   const double R = fxnvr_R_eff(), step = 2.0 * R / (double) n;
+   const int n = FXNVR_CLASS_SIZE, m = FXNVR_CLASS_SIZE - 1;
+   const double R = fxnvr_R_cls(c), step = 2.0 * R / (double) n;
    int i, j;
-   for (j = 0; j < n; j++) {
+   for (j = 0; j < n / 2; j++) {
       const double v = ((double) j + 0.5) * step - R;
-      for (i = 0; i < n; i++) {
+      for (i = 0; i <= j; i++) {
          const double u = ((double) i + 0.5) * step - R;
-         double t;
-         int b;
-         if (i == 0 || j == 0 || i == n - 1 || j == n - 1) {
-            out[j * n + i] = 0;
-            continue;
+         unsigned char x = 0;      /* i = 0: the outer ring (j = 0 only with i = 0) */
+         if (i > 0) {
+            const double t = 255.0 * fxnvr_curve_at(curve, fxnvr_deg(1.0 / sqrt(1.0 + u * u
+                                                                              + v * v))) + 0.5;
+            const int b = (int) t;
+            x = (unsigned char) (b < 0 ? 0 : b > 255 ? 255 : b);
          }
-         t = 255.0 * fxnvr_curve_at(curve, fxnvr_deg(1.0 / sqrt(1.0 + u * u + v * v))) + 0.5;
-         b = (int) t;
-         out[j * n + i] = (unsigned char) (b < 0 ? 0 : b > 255 ? 255 : b);
+         out[j * n + i] = out[i * n + j] = x;
+         out[j * n + (m - i)] = out[i * n + (m - j)] = x;
+         out[(m - j) * n + i] = out[(m - i) * n + j] = x;
+         out[(m - j) * n + (m - i)] = out[(m - i) * n + (m - j)] = x;
       }
    }
 }

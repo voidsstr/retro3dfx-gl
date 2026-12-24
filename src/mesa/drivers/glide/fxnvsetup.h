@@ -518,7 +518,7 @@ fxnvr_class_obj(GLcontext *ctx, struct fxnvr_ctx *r, int c)
       if (!fxnvr_cls_made[c]) {
          float curve[FXNVR_CURVE_N];
          fxnvr_class_curve(c, curve);
-         fxnvr_class_table(curve, fxnvr_cls_bytes[c]);
+         fxnvr_class_table(curve, c, fxnvr_cls_bytes[c]);
          fxnvr_cls_made[c] = 1;
       }
       r->cls[c] = fxnv_a8(ctx, FXNVR_CLASS_SIZE, fxnvr_cls_bytes[c]);
@@ -923,7 +923,7 @@ fxnvr_p4_setup(GLcontext *ctx)
    }
    if (map == FXNVR_MAP_EFF) {
       tab = fxnvr_class_obj(ctx, r, d.cls);
-      r->setk = fxnvr_k_eff();
+      r->setk = fxnvr_k_cls(d.cls);
    }
    else {
       map = map == FXNVR_MAP_FLAT ? FXNVR_MAP_FLAT : FXNVR_MAP_ZERO;
