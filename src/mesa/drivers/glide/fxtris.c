@@ -50,6 +50,756 @@
 GLboolean fxMultipass_ColorSum (GLcontext *ctx, GLuint pass);
 
 
+/***********************************************************************
+ * [retro3dfx 0.1.108-defer candidate] RETROGL_DEFER=<bytes>: lever D's
+ * delay line (fxdefer.h has the switch, the gate and the test knobs).
+ *
+ * A draw expected to send at least twice the budget (1,880 B at 940) holds
+ * its last calls - at least <budget> bytes of expected packets - and they are
+ * made just before the ICD's next Glide call, or at fxRunPipeline's entry,
+ * whichever comes first. A held call is grDrawVertexArray(mode, count,
+ * pointers) or grDrawTriangle(a, b, c): its pointers are copied into the
+ * line's own array (never the batched function's static one, which the next
+ * chunk rewrites), and they point into fxMesa->verts, which only the next
+ * pipeline run's BuildVertices rewrites - except a clipped polygon's new
+ * vertices, which the next clip rewrites (tnl/t_vb_cliptmp.h starts every
+ * clip at VB->Count): those are copied aside here. Only render_index 0
+ * holds: the offset, two-side, flat and unfilled templates change a vertex
+ * in place around TRI and put it back.
+ *
+ * The line: each call enters it; the oldest is made as soon as the rest
+ * still hold at least the budget. A list call of more triangles than that
+ * needs is split: its head is made at once and only its tail is held.
+ * Expected bytes = triangles x 3 x the layout's vertex size for a list or a
+ * triangle (x 0.762 when Glide tests the faces: RtCW's survival rate,
+ * interleave/README.md), vertices x vertex size for a strip or a fan (Glide
+ * sends those whole).
+ ***********************************************************************/
+extern int fxstrip_min;    /* RETROGL_STRIPS, below */
+extern void rgl_log_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* fxwgl.c */
+
+int fxdf_n = 0;             /* calls held */
+int fxdf_flushing = 0;      /* the line is making its own calls */
+int fxdf_white = 0;         /* RETROGL_TEST_WHITE=1 */
+int fxdf_wdepth = 0;        /* RETROGL_TEST_WDEPTH=1 */
+int fxdf_budget = 0;        /* RETROGL_DEFER bytes, 0 = off */
+int fxdf_draw_ok = 0;       /* this pipeline run may hold (fxRunPipeline) */
+static int fxdf_known = 0;
+static int fxdf_prof = 0;   /* FX_PROFILE set at the first context */
+static const GrVertex *fxdf_cbeg, *fxdf_cend;   /* this run's clip-made vertices */
+
+#define FXDF_SURV   762     /* survivors x1000 when Glide tests the faces */
+#define FXDF_NCALL  256
+#define FXDF_NPTR   4096
+#define FXDF_NVTX   256
+#define FXDF_MAXBUDGET 16384
+
+typedef struct {
+   int tri;                 /* 1 = grDrawTriangle, 0 = grDrawVertexArray */
+   int mode;                /* GR_TRIANGLES, GR_TRIANGLE_STRIP or GR_TRIANGLE_FAN */
+   int count;               /* vertices */
+   int off;                 /* its first pointer in fxdf_ptr */
+   int vbeg;                /* the copies in use when it entered */
+   int bytes;               /* its expected packet bytes */
+} fxdf_call_t;
+
+static fxdf_call_t fxdf_call[FXDF_NCALL];
+static int fxdf_c0;         /* the oldest held call */
+static void *fxdf_ptr[FXDF_NPTR];
+static int fxdf_p1;         /* pointers in use end here */
+static GrVertex fxdf_vtx[FXDF_NVTX];
+static int fxdf_v1;         /* copies in use end here */
+static int fxdf_bytes;      /* expected bytes held */
+
+/* the vertex layout Glide has, for the expected packet bytes */
+static unsigned fxdf_lay;
+static int fxdf_vsize = 8;
+
+/* counters: this FX_PROFILE period, and since the process started */
+unsigned long fxdf_site[FXDF_NKINDS], fxdf_site_t[FXDF_NKINDS];
+unsigned long long fxdf_site_b[FXDF_NKINDS], fxdf_site_bt[FXDF_NKINDS];
+unsigned long fxdf_nhold, fxdf_nhold_t, fxdf_ndrain, fxdf_ndrain_t, fxdf_nsplit, fxdf_nsplit_t;
+unsigned long fxdf_nelig, fxdf_nelig_t, fxdf_ncopy, fxdf_ncopy_t;
+
+void
+fxdf_read_switches(void)
+{
+   const char *e;
+   if (fxdf_known)
+      return;
+   fxdf_known = 1;
+   e = getenv("RETROGL_DEFER");
+   fxdf_budget = (e && *e) ? atoi(e) : 0;
+   if (fxdf_budget < 0)
+      fxdf_budget = 0;
+   if (fxdf_budget > FXDF_MAXBUDGET)
+      fxdf_budget = FXDF_MAXBUDGET;
+   e = getenv("RETROGL_TEST_WDEPTH");
+   fxdf_wdepth = (e && e[0] == '1' && e[1] == 0);
+   e = getenv("RETROGL_TEST_WHITE");
+   fxdf_white = (e && e[0] == '1' && e[1] == 0);
+   fxdf_prof = getenv("FX_PROFILE") != NULL;
+#if FX_TRAP_GLIDE
+   /* the trace shim has no gate: nothing may be held, nothing rewritten */
+   fxdf_budget = 0;
+   fxdf_wdepth = 0;
+   fxdf_white = 0;
+#endif
+}
+
+/* a parameter's bytes in the packet (glide.h GR_PARAM_*) */
+static int
+fxdf_param_bytes(unsigned p, int *bit)
+{
+   switch (p) {
+   case GR_PARAM_XY:      *bit = 0;  return 8;
+   case GR_PARAM_Z:       *bit = 1;  return 4;
+   case GR_PARAM_W:       *bit = 2;  return 4;
+   case GR_PARAM_Q:       *bit = 3;  return 4;
+   case GR_PARAM_FOG_EXT: *bit = 4;  return 4;
+   case GR_PARAM_A:       *bit = 5;  return 4;
+   case GR_PARAM_RGB:     *bit = 6;  return 12;
+   case GR_PARAM_PARGB:   *bit = 7;  return 4;
+   case GR_PARAM_ST0:     *bit = 8;  return 8;
+   case GR_PARAM_ST1:     *bit = 9;  return 8;
+   case GR_PARAM_ST2:     *bit = 10; return 8;
+   case GR_PARAM_Q0:      *bit = 11; return 4;
+   case GR_PARAM_Q1:      *bit = 12; return 4;
+   case GR_PARAM_Q2:      *bit = 13; return 4;
+   }
+   *bit = -1;
+   return 0;
+}
+
+static void
+fxdf_layout_size(void)
+{
+   static const unsigned ps[] = {
+      GR_PARAM_XY, GR_PARAM_Z, GR_PARAM_W, GR_PARAM_Q, GR_PARAM_FOG_EXT, GR_PARAM_A,
+      GR_PARAM_RGB, GR_PARAM_PARGB, GR_PARAM_ST0, GR_PARAM_ST1, GR_PARAM_ST2,
+      GR_PARAM_Q0, GR_PARAM_Q1, GR_PARAM_Q2
+   };
+   int i, b, s = 0;
+   for (i = 0; i < (int) (sizeof(ps) / sizeof(ps[0])); i++) {
+      const int n = fxdf_param_bytes(ps[i], &b);
+      if (fxdf_lay & (1u << b))
+         s += n;
+   }
+   if (!(fxdf_lay & 1u))
+      s += 8;             /* XY is always sent */
+   fxdf_vsize = s;
+}
+
+void
+fxdf_layout_note(unsigned param, unsigned mode)
+{
+   int b;
+   (void) fxdf_param_bytes(param, &b);
+   if (b < 0)
+      return;
+   if (mode == GR_PARAM_ENABLE)
+      fxdf_lay |= 1u << b;
+   else
+      fxdf_lay &= ~(1u << b);
+   fxdf_layout_size();
+}
+
+void
+fxdf_reset_note(unsigned what)
+{
+   if (what == GR_VERTEX_PARAMETER) {
+      fxdf_lay = 0;
+      fxdf_layout_size();
+   }
+}
+
+/* make one held call (the parentheses keep the gate's macro away) */
+static void
+fxdf_make(const fxdf_call_t *c)
+{
+   fxdf_flushing = 1;
+   if (c->tri)
+      (grDrawTriangle)(fxdf_ptr[c->off], fxdf_ptr[c->off + 1], fxdf_ptr[c->off + 2]);
+   else
+      (grDrawVertexArray)(c->mode, c->count, &fxdf_ptr[c->off]);
+   fxdf_flushing = 0;
+}
+
+static void
+fxdf_reset(void)
+{
+   fxdf_n = 0;
+   fxdf_c0 = 0;
+   fxdf_p1 = 0;
+   fxdf_v1 = 0;
+   fxdf_bytes = 0;
+}
+
+/* make the oldest held call */
+static void
+fxdf_pop(void)
+{
+   const fxdf_call_t *c = &fxdf_call[fxdf_c0];
+   fxdf_make(c);
+   fxdf_bytes -= c->bytes;
+   fxdf_c0++;
+   if (--fxdf_n == 0)
+      fxdf_reset();
+}
+
+static void
+fxdf_make_all(void)
+{
+   while (fxdf_n)
+      fxdf_pop();
+}
+
+/* the gate (fxdefer.h): something other than a held draw is about to reach
+ * Glide, so everything held goes first, in order */
+void
+fxdf_flush_site(int kind)
+{
+   if (!fxdf_n || fxdf_flushing)
+      return;
+   if (kind < 0 || kind >= FXDF_NKINDS)
+      kind = FXDF_K_STATE;
+   fxdf_site[kind]++;
+   fxdf_site_b[kind] += (unsigned) fxdf_bytes;
+   fxdf_make_all();
+}
+
+/* move the live calls, pointers and copies to the front; a pointer to a
+ * copy moves with it */
+static void
+fxdf_compact(void)
+{
+   int i, k, po, vo;
+   if (!fxdf_n) {
+      fxdf_reset();
+      return;
+   }
+   po = fxdf_call[fxdf_c0].off;
+   vo = fxdf_call[fxdf_c0].vbeg;
+   if (po > 0) {
+      memmove(fxdf_ptr, fxdf_ptr + po, (size_t) (fxdf_p1 - po) * sizeof(void *));
+      fxdf_p1 -= po;
+   }
+   if (vo > 0) {
+      const char *lo = (const char *) (fxdf_vtx + vo);
+      const char *hi = (const char *) (fxdf_vtx + fxdf_v1);
+      memmove(fxdf_vtx, fxdf_vtx + vo, (size_t) (fxdf_v1 - vo) * sizeof(GrVertex));
+      for (k = 0; k < fxdf_p1; k++) {
+         const char *v = (const char *) fxdf_ptr[k];
+         if (v >= lo && v < hi)
+            fxdf_ptr[k] = (void *) ((GrVertex *) fxdf_ptr[k] - vo);
+      }
+      fxdf_v1 -= vo;
+   }
+   for (i = 0; i < fxdf_n; i++) {
+      fxdf_call[i] = fxdf_call[fxdf_c0 + i];
+      fxdf_call[i].off -= po;
+      fxdf_call[i].vbeg -= vo;
+   }
+   fxdf_c0 = 0;
+}
+
+static int
+fxdf_fits(int np, int nv)
+{
+   return fxdf_c0 + fxdf_n < FXDF_NCALL && fxdf_p1 + np <= FXDF_NPTR
+       && fxdf_v1 + nv <= FXDF_NVTX;
+}
+
+/* a vertex the next clip rewrites (made by this run's clipping) */
+static int
+fxdf_is_clipvert(const void *v)
+{
+   return fxdf_cbeg && (const char *) v >= (const char *) fxdf_cbeg
+       && (const char *) v < (const char *) fxdf_cend;
+}
+
+/* hold a call; copy = its clip-made vertices go aside first */
+static void
+fxdf_push(int tri, int mode, int n, void *const *src, int bytes, int copy)
+{
+   fxdf_call_t *c;
+   int i, nv = 0;
+   if (copy)
+      for (i = 0; i < n; i++)
+         nv += fxdf_is_clipvert(src[i]);
+   if (!fxdf_fits(n, nv)) {
+      fxdf_compact();
+      if (!fxdf_fits(n, nv)) {
+         fxdf_flush_site(FXDF_K_FULL);
+         if (!fxdf_fits(n, nv)) {   /* larger than the line: make it now */
+            if (tri)
+               (grDrawTriangle)(src[0], src[1], src[2]);
+            else
+               (grDrawVertexArray)(mode, n, (void *) src);
+            return;
+         }
+      }
+   }
+   c = &fxdf_call[fxdf_c0 + fxdf_n];
+   c->tri = tri;
+   c->mode = mode;
+   c->count = n;
+   c->off = fxdf_p1;
+   c->vbeg = fxdf_v1;
+   c->bytes = bytes;
+   for (i = 0; i < n; i++) {
+      void *v = src[i];
+      if (copy && fxdf_is_clipvert(v)) {
+         fxdf_vtx[fxdf_v1] = *(const GrVertex *) v;
+         v = &fxdf_vtx[fxdf_v1++];
+         fxdf_ncopy++;
+      }
+      fxdf_ptr[fxdf_p1++] = v;
+   }
+   fxdf_n++;
+   fxdf_bytes += bytes;
+   fxdf_nhold++;
+   /* the delay line: the oldest goes as soon as the rest hold the budget */
+   while (fxdf_n >= 2 && fxdf_bytes - fxdf_call[fxdf_c0].bytes >= fxdf_budget) {
+      fxdf_pop();
+      fxdf_ndrain++;
+   }
+}
+
+/* the survivors x1000 Glide's face test leaves of a list or a triangle */
+static int
+fxdf_surv(fxMesaContext fxMesa, int glide_tests)
+{
+   return (glide_tests && fxMesa->cullMode != GR_CULL_DISABLE) ? FXDF_SURV : 1000;
+}
+
+static int
+fxdf_list_bytes(int tris, int s)
+{
+   return (int) ((long) tris * 3 * fxdf_vsize * s / 1000);
+}
+
+/* fx_render_triangles_elts_batched's calls; glide_tests = 0 when the ICD
+ * dropped the back faces itself (RETROGL_CULL), so every triangle is sent */
+static void
+fxdf_hold_array(fxMesaContext fxMesa, int mode, int n, void **p, int glide_tests)
+{
+   if (mode == GR_TRIANGLES) {
+      const int s = fxdf_surv(fxMesa, glide_tests);
+      int per = 3 * fxdf_vsize * s / 1000;
+      int t, tris = n / 3;
+      if (per < 1)
+         per = 1;
+      t = (fxdf_budget + per - 1) / per;   /* the tail that holds the budget */
+      if (tris > t) {
+         const int head = (tris - t) * 3;
+         fxdf_ndrain += (unsigned long) fxdf_n;
+         fxdf_make_all();
+         (grDrawVertexArray)(GR_TRIANGLES, head, p);
+         fxdf_nsplit++;
+         p += head;
+         n -= head;
+         tris = t;
+      }
+      fxdf_push(0, GR_TRIANGLES, n, p, fxdf_list_bytes(tris, s), 0);
+   } else {
+      fxdf_push(0, mode, n, p, n * fxdf_vsize, 0);
+   }
+}
+
+/* the TRI macro (t_dd_tritmp.h at render_index 0) */
+static void
+fxdf_hold_tri(fxMesaContext fxMesa, GrVertex *a, GrVertex *b, GrVertex *c)
+{
+   void *p[3];
+   p[0] = a;
+   p[1] = b;
+   p[2] = c;
+   fxdf_push(1, GR_TRIANGLES, 3, p, fxdf_list_bytes(1, fxdf_surv(fxMesa, 1)), 1);
+}
+
+/* fxFastRenderClippedPoly: n <= 32 */
+static void
+fxdf_hold_poly(fxMesaContext fxMesa, void **p, int n)
+{
+   if (n == 3)
+      fxdf_push(1, GR_TRIANGLES, 3, p, fxdf_list_bytes(1, fxdf_surv(fxMesa, 1)), 1);
+   else
+      fxdf_push(0, GR_TRIANGLE_FAN, n, p, n * fxdf_vsize, 1);
+}
+
+/* may this call be held: the run is eligible and the vertices are the
+ * emitted ones, untouched (render_index 0) */
+#define FXDF_HOLD_OK(fxMesa) (fxdf_draw_ok && (fxMesa)->render_index == 0)
+
+/* decided once a pipeline run, in fxRunPipeline after the render state:
+ * expected bytes of its GL_TRIANGLES primitives at least twice the budget */
+static int
+fxdf_eligible(GLcontext *ctx, fxMesaContext fxMesa)
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct vertex_buffer *VB = &tnl->vb;
+   const int s = ctx->Polygon.CullFlag ? FXDF_SURV : 1000;
+   long tris = 0;
+   GLuint i;
+   if (fxMesa->fallback || ctx->RenderMode != GL_RENDER)
+      return 0;
+   if (tnl->Driver.Render.Multipass)          /* a second pass rebuilds the vertices */
+      return 0;
+   if (fxMesa->d3state != FXD3S_NONE || fxMesa->lsCandidate)
+      return 0;
+   for (i = 0; i < VB->PrimitiveCount; i++)
+      if ((VB->Primitive[i].mode & PRIM_MODE_MASK) == GL_TRIANGLES)
+         tris += VB->Primitive[i].count / 3;
+   return (long) tris * 3 * fxdf_vsize * s / 1000 >= 2L * fxdf_budget;
+}
+
+/* fxMesaMakeCurrent, fxMesaDestroyContext, fxDDDestroyFxMesaContext */
+void
+fxdf_flush_ctx(void)
+{
+   if (fxdf_n)
+      fxdf_flush_site(FXDF_K_CTX);
+}
+
+/* ---- the extension calls: thunks in fxMesa->Glide (via the config's
+ * table, which every context copies) while DEFER or TEST_WHITE is on ---- */
+#if !FX_TRAP_GLIDE
+static GrCCUColor_t
+fxdf_wx(GrCCUColor_t x)
+{
+   if (!fxdf_white)
+      return x;
+   if (x == GR_CMBX_ITRGB)
+      return GR_CMBX_CONSTANT_COLOR;
+   if (x == GR_CMBX_ITALPHA)
+      return GR_CMBX_CONSTANT_ALPHA;
+   return x;
+}
+
+/* a texture unit's combine has its own constant */
+static GrTCCUColor_t
+fxdf_wtx(GrTCCUColor_t x)
+{
+   if (!fxdf_white)
+      return x;
+   if (x == GR_CMBX_ITRGB)
+      return GR_CMBX_TMU_CCOLOR;
+   if (x == GR_CMBX_ITALPHA)
+      return GR_CMBX_TMU_CALPHA;
+   return x;
+}
+
+#define FXDF_TV(name, kind, params, args) \
+   static void (FX_CALL *fxdf_r_##name) params; \
+   static void FX_CALL fxdf_t_##name params { FXDF_GATE(kind); fxdf_r_##name args; }
+#define FXDF_TR(rt, name, kind, params, args) \
+   static rt (FX_CALL *fxdf_r_##name) params; \
+   static rt FX_CALL fxdf_t_##name params { FXDF_GATE(kind); return fxdf_r_##name args; }
+
+FXDF_TV(grSetNumPendingBuffers, FXDF_K_STATE, (FxI32 a), (a))
+FXDF_TR(char *, grGetRegistryOrEnvironmentStringExt, FXDF_K_QUERY, (char *a), (a))
+FXDF_TV(grGetGammaTableExt, FXDF_K_QUERY, (FxU32 a, FxU32 *b, FxU32 *c, FxU32 *d), (a, b, c, d))
+FXDF_TV(grChromaRangeModeExt, FXDF_K_STATE, (GrChromakeyMode_t a), (a))
+FXDF_TV(grChromaRangeExt, FXDF_K_STATE, (GrColor_t a, GrColor_t b, GrChromaRangeMode_t c), (a, b, c))
+FXDF_TV(grTexChromaModeExt, FXDF_K_STATE, (GrChipID_t a, GrChromakeyMode_t b), (a, b))
+FXDF_TV(grTexChromaRangeExt, FXDF_K_STATE, (GrChipID_t a, GrColor_t b, GrColor_t c, GrTexChromakeyMode_t d), (a, b, c, d))
+FXDF_TV(grTexDownloadTableExt, FXDF_K_TEXDL, (GrChipID_t a, GrTexTable_t b, void *c), (a, b, c))
+FXDF_TV(grTexDownloadTablePartialExt, FXDF_K_TEXDL, (GrChipID_t a, GrTexTable_t b, void *c, int d, int e), (a, b, c, d, e))
+FXDF_TV(grTexNCCTableExt, FXDF_K_TEXDL, (GrChipID_t a, GrNCCTable_t b), (a, b))
+FXDF_TV(grTextureBufferExt, FXDF_K_STATE, (GrChipID_t a, FxU32 b, GrLOD_t c, GrLOD_t d, GrAspectRatio_t e, GrTextureFormat_t f, FxU32 g), (a, b, c, d, e, f, g))
+FXDF_TV(grTextureAuxBufferExt, FXDF_K_STATE, (GrChipID_t a, FxU32 b, GrLOD_t c, GrLOD_t d, GrAspectRatio_t e, GrTextureFormat_t f, FxU32 g), (a, b, c, d, e, f, g))
+FXDF_TV(grAuxBufferExt, FXDF_K_STATE, (GrBuffer_t a), (a))
+FXDF_TR(GrContext_t, grSstWinOpenExt, FXDF_K_CTX, (FxU32 a, GrScreenResolution_t b, GrScreenRefresh_t c, GrColorFormat_t d, GrOriginLocation_t e, GrPixelFormat_t f, int g, int h), (a, b, c, d, e, f, g, h))
+FXDF_TV(grStencilFuncExt, FXDF_K_STATE, (GrCmpFnc_t a, GrStencil_t b, GrStencil_t c), (a, b, c))
+FXDF_TV(grStencilMaskExt, FXDF_K_STATE, (GrStencil_t a), (a))
+FXDF_TV(grStencilOpExt, FXDF_K_STATE, (GrStencilOp_t a, GrStencilOp_t b, GrStencilOp_t c), (a, b, c))
+FXDF_TV(grLfbConstantStencilExt, FXDF_K_LFB, (GrStencil_t a), (a))
+FXDF_TV(grBufferClearExt, FXDF_K_CLEAR, (GrColor_t a, GrAlpha_t b, FxU32 c, GrStencil_t d), (a, b, c, d))
+FXDF_TV(grColorMaskExt, FXDF_K_STATE, (FxBool a, FxBool b, FxBool c, FxBool d), (a, b, c, d))
+FXDF_TV(grAlphaBlendFunctionExt, FXDF_K_STATE, (GrAlphaBlendFnc_t a, GrAlphaBlendFnc_t b, GrAlphaBlendOp_t c, GrAlphaBlendFnc_t d, GrAlphaBlendFnc_t e, GrAlphaBlendOp_t f), (a, b, c, d, e, f))
+FXDF_TV(grTBufferWriteMaskExt, FXDF_K_STATE, (FxU32 a), (a))
+/* TEST_WHITE's extension calls: iterated colour and alpha become the constant */
+FXDF_TV(grColorCombineExt, FXDF_K_STATE,
+        (GrCCUColor_t a, GrCombineMode_t am, GrCCUColor_t b, GrCombineMode_t bm, GrCCUColor_t c, FxBool ci, GrCCUColor_t d, FxBool di, FxU32 sh, FxBool inv),
+        (fxdf_wx(a), am, fxdf_wx(b), bm, fxdf_wx(c), ci, fxdf_wx(d), di, sh, inv))
+FXDF_TV(grAlphaCombineExt, FXDF_K_STATE,
+        (GrACUColor_t a, GrCombineMode_t am, GrACUColor_t b, GrCombineMode_t bm, GrACUColor_t c, FxBool ci, GrACUColor_t d, FxBool di, FxU32 sh, FxBool inv),
+        (fxdf_wx(a), am, fxdf_wx(b), bm, fxdf_wx(c), ci, fxdf_wx(d), di, sh, inv))
+FXDF_TV(grTexColorCombineExt, FXDF_K_STATE,
+        (GrChipID_t t, GrTCCUColor_t a, GrCombineMode_t am, GrTCCUColor_t b, GrCombineMode_t bm, GrTCCUColor_t c, FxBool ci, GrTCCUColor_t d, FxBool di, FxU32 sh, FxBool inv),
+        (t, fxdf_wtx(a), am, fxdf_wtx(b), bm, fxdf_wtx(c), ci, fxdf_wtx(d), di, sh, inv))
+FXDF_TV(grTexAlphaCombineExt, FXDF_K_STATE,
+        (GrChipID_t t, GrTACUColor_t a, GrCombineMode_t am, GrTACUColor_t b, GrCombineMode_t bm, GrTACUColor_t c, FxBool ci, GrTACUColor_t d, FxBool di, FxU32 sh, FxBool inv),
+        (t, fxdf_wtx(a), am, fxdf_wtx(b), bm, fxdf_wtx(c), ci, fxdf_wtx(d), di, sh, inv))
+FXDF_TV(grConstantColorValueExt, FXDF_K_STATE, (GrChipID_t t, GrColor_t v), (t, fxdf_wc(v)))
+
+#undef FXDF_TV
+#undef FXDF_TR
+
+/* fxglidew.c, right after tdfx_hook_glide filled the board's table: every
+ * gr* pointer in it gets its thunk (NULL ones stay NULL); with both switches
+ * off nothing is touched */
+void
+fxdf_hook_ext(struct tdfx_glide *g)
+{
+   fxdf_read_switches();
+   if (fxdf_budget <= 0 && !fxdf_white)
+      return;
+#define FXDF_HOOK(name) \
+   if (g->name && g->name != fxdf_t_##name) { fxdf_r_##name = g->name; g->name = fxdf_t_##name; }
+   FXDF_HOOK(grSetNumPendingBuffers);
+   FXDF_HOOK(grGetRegistryOrEnvironmentStringExt);
+   FXDF_HOOK(grGetGammaTableExt);
+   FXDF_HOOK(grChromaRangeModeExt);
+   FXDF_HOOK(grChromaRangeExt);
+   FXDF_HOOK(grTexChromaModeExt);
+   FXDF_HOOK(grTexChromaRangeExt);
+   FXDF_HOOK(grTexDownloadTableExt);
+   FXDF_HOOK(grTexDownloadTablePartialExt);
+   FXDF_HOOK(grTexNCCTableExt);
+   FXDF_HOOK(grTextureBufferExt);
+   FXDF_HOOK(grTextureAuxBufferExt);
+   FXDF_HOOK(grAuxBufferExt);
+   FXDF_HOOK(grSstWinOpenExt);
+   FXDF_HOOK(grStencilFuncExt);
+   FXDF_HOOK(grStencilMaskExt);
+   FXDF_HOOK(grStencilOpExt);
+   FXDF_HOOK(grLfbConstantStencilExt);
+   FXDF_HOOK(grBufferClearExt);
+   FXDF_HOOK(grColorCombineExt);
+   FXDF_HOOK(grAlphaCombineExt);
+   FXDF_HOOK(grTexColorCombineExt);
+   FXDF_HOOK(grTexAlphaCombineExt);
+   FXDF_HOOK(grConstantColorValueExt);
+   FXDF_HOOK(grColorMaskExt);
+   FXDF_HOOK(grAlphaBlendFunctionExt);
+   FXDF_HOOK(grTBufferWriteMaskExt);
+#undef FXDF_HOOK
+}
+#else  /* FX_TRAP_GLIDE */
+void
+fxdf_hook_ext(struct tdfx_glide *g)
+{
+   (void) g;
+}
+#endif /* !FX_TRAP_GLIDE */
+
+/* ---- FX_PROFILE: lever B's step-0 counters (interleave/README.md
+ * "Build plan" 0) - counted only, nothing of B runs ---- */
+unsigned long fxb0_runs, fxb0_elig, fxb0_elig_tris, fxb0_clipdraws, fxb0_clipped, fxb0_rejected;
+unsigned long fxb0_verts;   /* its own count: fxapi.c's PROF line zeroes fxp_verts first */
+unsigned long long fxb0_elig_bytes, fxb0_all_bytes, fxb0_vtx_cycles, fxb0_emit_cycles;
+
+static __inline__ unsigned long long
+fxdf_rdtsc(void)
+{
+   unsigned long lo, hi;
+   __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+   return ((unsigned long long) hi << 32) | lo;
+}
+
+/* the vertex stage, timed (fxdd.c installs it under FX_PROFILE) */
+static GLboolean (*fxb0_vtx_real)(GLcontext *, struct tnl_pipeline_stage *);
+static GLboolean
+fxb0_vtx_timed(GLcontext *ctx, struct tnl_pipeline_stage *stage)
+{
+   const unsigned long long t0 = fxdf_rdtsc();
+   const GLboolean r = fxb0_vtx_real(ctx, stage);
+   fxb0_vtx_cycles += fxdf_rdtsc() - t0;
+   return r;
+}
+
+void
+fxb0_time_vertex_stage(GLcontext *ctx)
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct tnl_pipeline_stage *s = &tnl->pipeline.stages[0];
+   fxdf_read_switches();
+   if (!fxdf_prof || tnl->pipeline.nr_stages < 1 || s->run != _tnl_vertex_transform_stage.run)
+      return;
+   fxb0_vtx_real = s->run;
+   s->run = fxb0_vtx_timed;
+}
+
+/* fxBuildVertices's time (fxvb.c) */
+void
+fxb0_emit_add(unsigned long long cyc)
+{
+   fxb0_emit_cycles += cyc;
+}
+
+/* B's eligibility, as far as a counter can see it before the run (the
+ * texture-size check is left out: it has a side effect; B's own store does
+ * not exist) */
+static int
+fxb0_eligible(GLcontext *ctx, fxMesaContext fxMesa)
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct vertex_buffer *VB = &tnl->vb;
+   const GLuint si = fxMesa->SetupIndex;
+   if (fxMesa->fallback || ctx->RenderMode != GL_RENDER)
+      return 0;
+   if ((si & ~(GLuint) (SETUP_TMU0 | SETUP_TMU1)) != (SETUP_XYZW | SETUP_RGBA))
+      return 0;
+   if ((si & SETUP_TMU1) && !(si & SETUP_TMU0))
+      return 0;
+   if (ctx->_NeedEyeCoords || ctx->VertexProgram._Enabled || ctx->Transform.ClipPlanesEnabled
+       || !tnl->NeedNdcCoords)
+      return 0;
+   if (ctx->Light.Enabled || ctx->Texture._TexGenEnabled || ctx->Texture._TexMatEnabled)
+      return 0;
+   if (ctx->Fog.Enabled && ctx->Fog.FogCoordinateSource != GL_FRAGMENT_DEPTH_EXT)
+      return 0;
+   if (fxMesa->d3state != FXD3S_NONE || fxMesa->s2split || fxMesa->lsCandidate)
+      return 0;
+   if (!VB->Elts || VB->PrimitiveCount != 1
+       || (VB->Primitive[0].mode & PRIM_MODE_MASK) != GL_TRIANGLES)
+      return 0;
+   if (fxMesa->render_index != 0 || tnl->Driver.Render.Multipass)
+      return 0;
+   if (fxstrip_min || tnl->reuse.armed)
+      return 0;
+   return VB->Primitive[0].count / 3 >= 24;
+}
+
+/* after the run: its triangles' expected bytes, and the clip test's verdicts */
+static void
+fxb0_count(GLcontext *ctx, int elig)
+{
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct vertex_buffer *VB = &tnl->vb;
+   const int s = ctx->Polygon.CullFlag ? FXDF_SURV : 1000;
+   unsigned long tris = 0, ltris = 0;
+   unsigned long long bytes;
+   GLuint i;
+   fxb0_runs++;
+   fxb0_verts += VB->Count;
+   for (i = 0; i < VB->PrimitiveCount; i++) {
+      const GLuint m = VB->Primitive[i].mode & PRIM_MODE_MASK, n = VB->Primitive[i].count;
+      switch (m) {
+      case GL_TRIANGLES:
+         tris += n / 3;
+         ltris += n / 3;
+         break;
+      case GL_TRIANGLE_STRIP: case GL_TRIANGLE_FAN: case GL_POLYGON:
+         tris += n >= 3 ? n - 2 : 0;
+         break;
+      case GL_QUADS:
+         tris += n / 4 * 2;
+         break;
+      case GL_QUAD_STRIP:
+         tris += n >= 4 ? (n - 2) / 2 * 2 : 0;
+         break;
+      }
+   }
+   bytes = (unsigned long long) tris * 3 * fxdf_vsize * s / 1000;
+   fxb0_all_bytes += bytes;
+   if (VB->ClipOrMask) {
+      fxb0_clipdraws++;
+      if (VB->ClipMask) {
+         for (i = 0; i < VB->PrimitiveCount; i++) {
+            const GLuint st = VB->Primitive[i].start, n = VB->Primitive[i].count;
+            GLuint j;
+            if ((VB->Primitive[i].mode & PRIM_MODE_MASK) != GL_TRIANGLES)
+               continue;
+            for (j = st; j + 2 < st + n; j += 3) {
+               const GLuint e0 = VB->Elts ? VB->Elts[j] : j;
+               const GLuint e1 = VB->Elts ? VB->Elts[j + 1] : j + 1;
+               const GLuint e2 = VB->Elts ? VB->Elts[j + 2] : j + 2;
+               const GLubyte c1 = VB->ClipMask[e0], c2 = VB->ClipMask[e1], c3 = VB->ClipMask[e2];
+               if (!(c1 | c2 | c3))
+                  continue;
+               if (c1 & c2 & c3 & (CLIP_ALL_BITS | CLIP_CULL_BIT))
+                  fxb0_rejected++;
+               else
+                  fxb0_clipped++;
+            }
+         }
+      }
+   }
+   if (elig) {
+      fxb0_elig++;
+      fxb0_elig_tris += ltris;
+      fxb0_elig_bytes += bytes;
+   }
+}
+
+/* fxapi.c fxMesaSwapBuffers, every 100 frames under FX_PROFILE */
+void
+fxdf_prof_report(unsigned long frames)
+{
+   unsigned long defer = 0, nk[FXDF_NKINDS];
+   unsigned long long held = 0;
+   int k;
+   for (k = 0; k < FXDF_NKINDS; k++) {
+      nk[k] = fxdf_site[k] / 100;
+      defer += fxdf_site[k];
+      held += fxdf_site_b[k];
+      fxdf_site_t[k] += fxdf_site[k];
+      fxdf_site_bt[k] += fxdf_site_b[k];
+      fxdf_site[k] = 0;
+      fxdf_site_b[k] = 0;
+   }
+   if (fxdf_budget > 0)
+      rgl_log_x("DEFER f=%lu budget=%d defer/f=%lu heldB/f=%lu holds/f=%lu drained/f=%lu "
+                "splits/f=%lu elig/f=%lu copies/f=%lu flush/f: pipe=%lu state=%lu draw=%lu "
+                "clear=%lu swap=%lu lfb=%lu texdl=%lu flush=%lu ctx=%lu query=%lu full=%lu",
+                frames, fxdf_budget, defer / 100, (unsigned long) (held / 100),
+                fxdf_nhold / 100, fxdf_ndrain / 100, fxdf_nsplit / 100, fxdf_nelig / 100,
+                fxdf_ncopy / 100, nk[FXDF_K_PIPE], nk[FXDF_K_STATE], nk[FXDF_K_DRAW],
+                nk[FXDF_K_CLEAR], nk[FXDF_K_SWAP], nk[FXDF_K_LFB], nk[FXDF_K_TEXDL],
+                nk[FXDF_K_FLUSH], nk[FXDF_K_CTX], nk[FXDF_K_QUERY], nk[FXDF_K_FULL]);
+   fxdf_nhold_t += fxdf_nhold;
+   fxdf_ndrain_t += fxdf_ndrain;
+   fxdf_nsplit_t += fxdf_nsplit;
+   fxdf_nelig_t += fxdf_nelig;
+   fxdf_ncopy_t += fxdf_ncopy;
+   fxdf_nhold = fxdf_ndrain = fxdf_nsplit = fxdf_nelig = fxdf_ncopy = 0;
+   rgl_log_x("B0 f=%lu runs/f=%lu elig/f=%lu eligKB/f=%lu allKB/f=%lu tris/elig=%lu "
+             "clipdraws/f=%lu clipped/f=%lu rejected/f=%lu kcyc_vtx/f=%lu kcyc_emit/f=%lu "
+             "verts/f=%lu VSZ=%d",
+             frames, fxb0_runs / 100, fxb0_elig / 100,
+             (unsigned long) (fxb0_elig_bytes / 100 / 1024),
+             (unsigned long) (fxb0_all_bytes / 100 / 1024),
+             fxb0_elig ? fxb0_elig_tris / fxb0_elig : 0UL,
+             fxb0_clipdraws / 100, fxb0_clipped / 100, fxb0_rejected / 100,
+             (unsigned long) (fxb0_vtx_cycles / 100 / 1000),
+             (unsigned long) (fxb0_emit_cycles / 100 / 1000),
+             fxb0_verts / 100, fxdf_vsize);
+   fxb0_runs = fxb0_elig = fxb0_elig_tris = fxb0_clipdraws = fxb0_clipped = fxb0_rejected = 0;
+   fxb0_verts = 0;
+   fxb0_elig_bytes = fxb0_all_bytes = fxb0_vtx_cycles = fxb0_emit_cycles = 0;
+}
+
+/* fxapi.c fxMesaDestroyContext: the totals, when the switch is on */
+void
+fxdf_log_totals(void)
+{
+   unsigned long t[FXDF_NKINDS], defer = 0;
+   unsigned long long held = 0;
+   int k;
+   if (fxdf_budget <= 0)
+      return;
+   for (k = 0; k < FXDF_NKINDS; k++) {
+      t[k] = fxdf_site_t[k] + fxdf_site[k];
+      defer += t[k];
+      held += fxdf_site_bt[k] + fxdf_site_b[k];
+   }
+   rgl_log_x("RETROGL_DEFER=%d totals: deferrals %lu (%lu KB held), holds %lu, drained %lu, "
+             "splits %lu, eligible runs %lu, copied vertices %lu; flushes by site: pipe %lu "
+             "state %lu draw %lu clear %lu swap %lu lfb %lu texdl %lu flush %lu ctx %lu "
+             "query %lu full %lu",
+             fxdf_budget, defer, (unsigned long) (held >> 10),
+             fxdf_nhold_t + fxdf_nhold, fxdf_ndrain_t + fxdf_ndrain,
+             fxdf_nsplit_t + fxdf_nsplit, fxdf_nelig_t + fxdf_nelig, fxdf_ncopy_t + fxdf_ncopy,
+             t[FXDF_K_PIPE], t[FXDF_K_STATE], t[FXDF_K_DRAW], t[FXDF_K_CLEAR], t[FXDF_K_SWAP],
+             t[FXDF_K_LFB], t[FXDF_K_TEXDL], t[FXDF_K_FLUSH], t[FXDF_K_CTX], t[FXDF_K_QUERY],
+             t[FXDF_K_FULL]);
+}
+
+
+
 /*
  * Subpixel offsets to adjust Mesa's (true) window coordinates to
  * Glide coordinates.  We need these to ensure precise rasterization.
@@ -82,10 +832,14 @@ static const GLenum reduced_prim[GL_POLYGON+1] = {
  *          Macros for t_dd_tritmp.h to draw basic primitives          *
  ***********************************************************************/
 
+/* [0.1.108-defer candidate] RETROGL_DEFER: a triangle of an eligible run at
+ * render_index 0 enters the delay line (fxdf_hold_tri) */
 #define TRI( a, b, c )				\
 do {						\
    if (DO_FALLBACK)				\
       fxMesa->draw_tri( fxMesa, a, b, c );	\
+   else if (FXDF_HOLD_OK(fxMesa))		\
+      fxdf_hold_tri( fxMesa, a, b, c );	\
    else						\
       grDrawTriangle( a, b, c );	\
 } while (0)					\
@@ -1245,13 +1999,16 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
    static void *ptrs[FX_ELT_CHUNK];
    GLuint j = start;
    GLuint end = start + (count - start) / 3 * 3;
-   int cm;
+   int cm, hold;
    (void) flags;
 
    fxRenderPrimitive( ctx, GL_TRIANGLES );
    /* after fxRenderPrimitive: fxRasterPrimitive -> fxSetupCull has set the
     * mode Glide is about to use */
    cm = fxcull_on ? (int) fxMesa->cullMode : FXCULL_DISABLE;
+   /* [0.1.108-defer candidate] RETROGL_DEFER: an eligible run's calls enter
+    * the delay line, which copies their pointers out of ptrs[] */
+   hold = FXDF_HOLD_OK(fxMesa);
 
    while (j < end) {
       GLuint n = (end - j > FX_ELT_CHUNK) ? FX_ELT_CHUNK : (end - j);
@@ -1273,11 +2030,17 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
             for (k = 0; k < c; k++)
                ptrs[k] = vertptr + sidx[o + k];
             if (sruns[r].strip) {
-               grDrawVertexArray(GR_TRIANGLE_STRIP, c, ptrs);
+               if (hold)   /* [0.1.108-defer candidate] */
+                  fxdf_hold_array(fxMesa, GR_TRIANGLE_STRIP, c, ptrs, 1);
+               else
+                  grDrawVertexArray(GR_TRIANGLE_STRIP, c, ptrs);
                fxstrip_strips++;
                fxstrip_stripped += c - 2;
             } else {
-               grDrawVertexArray(GR_TRIANGLES, c, ptrs);
+               if (hold)
+                  fxdf_hold_array(fxMesa, GR_TRIANGLES, c, ptrs, 1);
+               else
+                  grDrawVertexArray(GR_TRIANGLES, c, ptrs);
                fxstrip_lists++;
             }
             o += c;
@@ -1286,7 +2049,10 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
       } else if (cm == FXCULL_DISABLE) {
          for (i = 0; i < n; i++)
             ptrs[i] = vertptr + elt[j + i];
-         grDrawVertexArray(GR_TRIANGLES, n, ptrs);
+         if (hold)
+            fxdf_hold_array(fxMesa, GR_TRIANGLES, (int) n, ptrs, 1);
+         else
+            grDrawVertexArray(GR_TRIANGLES, n, ptrs);
       } else {
          GLuint k = 0;
          for (i = 0; i < n; i += 3) {
@@ -1300,8 +2066,12 @@ static void fx_render_triangles_elts_batched( GLcontext *ctx, GLuint start,
             ptrs[k++] = a; ptrs[k++] = b; ptrs[k++] = c;
          }
          fxcull_tris += n / 3;
-         if (k)
-            grDrawVertexArray(GR_TRIANGLES, k, ptrs);
+         if (k) {
+            if (hold)   /* the ICD tested the faces: every one sent is drawn */
+               fxdf_hold_array(fxMesa, GR_TRIANGLES, (int) k, ptrs, 0);
+            else
+               grDrawVertexArray(GR_TRIANGLES, k, ptrs);
+         }
       }
       j += n;
    }
@@ -1345,6 +2115,15 @@ static void fxFastRenderClippedPoly( GLcontext *ctx, const GLuint *elts,
    int i;
    fxMesaContext fxMesa = FX_CONTEXT( ctx );
    GrVertex *vertptr = fxMesa->verts;
+   /* [0.1.108-defer candidate] RETROGL_DEFER: held, with its clip-made
+    * vertices copied aside (the next clip writes over them) */
+   if (n <= 32 && FXDF_HOLD_OK(fxMesa)) {
+      void *p[32];
+      for (i = 0 ; i < (int) n ; i++)
+         p[i] = VERT(elts[i]);
+      fxdf_hold_poly(fxMesa, p, (int) n);
+      return;
+   }
    if (n == 3) {
       grDrawTriangle( VERT(elts[0]), VERT(elts[1]), VERT(elts[2]) );
    } else if (n <= 32) {
@@ -1531,6 +2310,11 @@ static void fxRunPipeline( GLcontext *ctx )
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
    GLuint new_gl_state = fxMesa->new_gl_state;
 
+   /* [0.1.108-defer candidate] RETROGL_DEFER: what the last draw held goes
+    * now, before this draw's vertex work writes the store it points into */
+   if (fxdf_n)
+      fxdf_flush_site(FXDF_K_PIPE);
+
    if (TDFX_DEBUG & VERBOSE_PIPELINE) {
       fprintf(stderr, "fxRunPipeline()\n");
    }
@@ -1646,8 +2430,20 @@ static void fxRunPipeline( GLcontext *ctx )
       extern int fxp_enabled;
       extern unsigned long fxp_pipeline_runs, fxp_verts;
       extern unsigned long long fxp_pipeline_cycles;
+      int b0elig = 0;
+      /* [0.1.108-defer candidate] RETROGL_DEFER: may this run hold its
+       * last calls (fxdf_eligible) - and which of its vertices a clip
+       * makes, to be copied aside if a clipped polygon is held */
+      if (fxdf_budget > 0) {
+         struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+         fxdf_draw_ok = fxdf_eligible(ctx, fxMesa);
+         fxdf_nelig += fxdf_draw_ok ? 1 : 0;
+         fxdf_cbeg = fxMesa->verts + VB->Count;
+         fxdf_cend = fxMesa->verts + VB->Size;
+      }
       if (fxp_enabled > 0) {
          unsigned long lo0, hi0, lo1, hi1;
+         b0elig = fxb0_eligible(ctx, fxMesa);   /* [0.1.108-defer candidate] B's step 0 */
          __asm__ __volatile__("rdtsc" : "=a"(lo0), "=d"(hi0));
          _tnl_run_pipeline( ctx );
          __asm__ __volatile__("rdtsc" : "=a"(lo1), "=d"(hi1));
@@ -1658,6 +2454,9 @@ static void fxRunPipeline( GLcontext *ctx )
       } else {
          _tnl_run_pipeline( ctx );
       }
+      fxdf_draw_ok = 0;
+      if (fxp_enabled > 0)
+         fxb0_count(ctx, b0elig);
    }
 }
 

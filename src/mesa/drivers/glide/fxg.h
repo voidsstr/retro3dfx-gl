@@ -379,4 +379,13 @@ struct tdfx_glide {
 
 void tdfx_hook_glide (struct tdfx_glide *Glide, int pointcast);
 
+/* [retro3dfx 0.1.108-defer candidate] RETROGL_DEFER (fxdefer.h): every Glide
+ * call the driver makes first makes what the delay line holds. Not in fxg.c,
+ * which only hands out the extension pointers (fxdf_hook_ext wraps them) and
+ * whose fakes are reached only through them; under the FX_TRAP_GLIDE trace
+ * shim fxdefer.h declares the functions and leaves the names alone */
+#ifndef FX_TRAP_GLIDE_internal
+#include "fxdefer.h"
+#endif
+
 #endif

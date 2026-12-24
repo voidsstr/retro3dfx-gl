@@ -720,7 +720,28 @@ void fxCheckTexSizes( GLcontext *ctx )
 }
 
 
+static void fx_build_vertices( GLcontext *ctx, GLuint start, GLuint count,
+			GLuint newinputs );
+
+/* [0.1.108-defer candidate] FX_PROFILE: B's step-0 kcyc_emit, rdtsc around
+ * the emit (fxtris.c fxdf_prof_report) */
 void fxBuildVertices( GLcontext *ctx, GLuint start, GLuint count,
+			GLuint newinputs )
+{
+   extern int fxp_enabled;
+   if (fxp_enabled > 0) {
+      unsigned long lo0, hi0, lo1, hi1;
+      __asm__ __volatile__("rdtsc" : "=a"(lo0), "=d"(hi0));
+      fx_build_vertices(ctx, start, count, newinputs);
+      __asm__ __volatile__("rdtsc" : "=a"(lo1), "=d"(hi1));
+      fxb0_emit_add((((unsigned long long) hi1 << 32) | lo1)
+                    - (((unsigned long long) hi0 << 32) | lo0));
+   } else {
+      fx_build_vertices(ctx, start, count, newinputs);
+   }
+}
+
+static void fx_build_vertices( GLcontext *ctx, GLuint start, GLuint count,
 			GLuint newinputs )
 {
    fxMesaContext fxMesa = FX_CONTEXT( ctx );

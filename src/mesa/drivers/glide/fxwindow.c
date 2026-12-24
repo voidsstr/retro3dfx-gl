@@ -187,14 +187,19 @@ fxWinOpen(fxMesaContext fxMesa, FxU32 hWnd, int w, int h, int wantAux)
    }
 
    /* create the windowed Glide context and point it at our surfaces */
+   /* [0.1.108-defer candidate] RETROGL_DEFER: the surface exts are called
+    * through their own pointers, past fxdefer.h's macros */
+   FXDF_GATE(FXDF_K_CTX);
    gctx = p_grSurfaceCreateContext(FXWIN_CTX_WINDOWED);
    fxWinLog("  grSurfaceCreateContext -> %lx\n", (unsigned long)gctx);
    if (!gctx) goto fail;
    grSelectContext(gctx);
    fxWinLog("  grSelectContext ok\n");
+   FXDF_GATE(FXDF_K_CTX);
    p_grSurfaceSetRendering((void*)back);
    fxWinLog("  grSurfaceSetRendering(back) ok\n");
    if (aux && p_grSurfaceSetAux) {
+      FXDF_GATE(FXDF_K_CTX);
       p_grSurfaceSetAux((void*)aux);
       fxWinLog("  grSurfaceSetAux(aux) ok\n");
    }
@@ -234,6 +239,9 @@ fxWinSwap(fxMesaContext fxMesa)
    HWND hWnd = (HWND)(UINT_PTR)fxMesa->winHwnd;
 
    if (!front || !back) return;
+   /* [0.1.108-defer candidate] RETROGL_DEFER: the Blt reads what was drawn
+    * (fxMesaSwapBuffers' gated grBufferSwap has already made what was held) */
+   FXDF_GATE(FXDF_K_SWAP);
 
    src.left = 0; src.top = 0; src.right = fxMesa->winW; src.bottom = fxMesa->winH;
    p.x = 0; p.y = 0;
@@ -248,6 +256,7 @@ void
 fxWinClose(fxMesaContext fxMesa)
 {
    if (!fxMesa->windowed) return;
+   FXDF_GATE(FXDF_K_CTX);   /* [0.1.108-defer candidate] RETROGL_DEFER */
    if (p_grSurfaceReleaseContext && fxMesa->glideContext)
       p_grSurfaceReleaseContext(fxMesa->glideContext);
    if (fxMesa->winAux)   IDirectDrawSurface_Release((LPDIRECTDRAWSURFACE)fxMesa->winAux);

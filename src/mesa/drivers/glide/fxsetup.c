@@ -428,7 +428,15 @@ fx_sh_grConstantColorValueExt(fxMesaContext fxMesa, GrChipID_t tmu, GrColor_t va
    fxMesa->Glide.grConstantColorValueExt(tmu, value);
 }
 
-/* Route every later call in this file through the shadow cache. */
+/* Route every later call in this file through the shadow cache.
+ * [0.1.108-defer candidate] fxdefer.h's gate macros of these six names go
+ * first: the fx_sh_ functions above already called through them */
+#undef grTexClampMode
+#undef grTexFilterMode
+#undef grTexMipMapMode
+#undef grTexSource
+#undef grAlphaCombine
+#undef grColorCombine
 #define grTexClampMode  fx_sh_grTexClampMode
 #define grTexFilterMode fx_sh_grTexFilterMode
 #define grTexMipMapMode fx_sh_grTexMipMapMode

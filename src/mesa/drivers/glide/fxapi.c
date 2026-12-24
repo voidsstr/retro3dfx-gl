@@ -1397,6 +1397,11 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
    if (!fxMesa)
       return;
 
+   /* [0.1.108-defer candidate] RETROGL_DEFER: what is held goes first, to
+    * the Glide context that drew it, and the totals are logged */
+   fxdf_flush_ctx();
+   fxdf_log_totals();
+
    /* [retro3dfx 0.1.79] QUIT-TRACE (fxrlog.h) */
    rgl_sync("fxMesaDestroyContext: enter at swap %lu", rgl_swaps);
    /* [retro3dfx 0.1.94] this context's global palette address may be the next
@@ -1733,6 +1738,10 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
 void GLAPIENTRY
 fxMesaMakeCurrent(fxMesaContext fxMesa)
 {
+   /* [0.1.108-defer candidate] RETROGL_DEFER: held calls belong to the
+    * context that is current now */
+   fxdf_flush_ctx();
+
    if (!fxMesa) {
       _mesa_make_current(NULL, NULL);
       fxMesaCurrentCtx = NULL;
@@ -1854,6 +1863,9 @@ fxMesaSwapBuffers(void)
             lup = up;
             lmem = mem;
          }
+         /* [0.1.108-defer candidate] the DEFER line (RETROGL_DEFER on) and
+          * B's step-0 line, per 100 frames (fxtris.c) */
+         fxdf_prof_report(frames);
       }
    }
    if (TDFX_DEBUG & VERBOSE_DRIVER) {

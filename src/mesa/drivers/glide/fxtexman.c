@@ -755,6 +755,9 @@ fxTMReloadSubRect(fxMesaContext fxMesa, struct gl_texture_object *tObj,
    fxMesa->stats.reqTexUpload++;
    fxMesa->stats.texUpload++;
    lodlevel = ti->info.largeLodLog2 - (level - ti->minLevel);
+   /* [0.1.108-defer candidate] RETROGL_DEFER: the row ext is called through
+    * its own pointer, past fxdefer.h's macros: what is held goes first */
+   FXDF_GATE(FXDF_K_TEXDL);
 
    for (t = yoffset; t < yoffset + height; t++) {
       /* the ext takes the START of row t and offsets to min_s itself */

@@ -259,6 +259,10 @@ FX_grSstQueryHardware(GrHwConfiguration * config)
    }
 
    tdfx_hook_glide(&config->Glide, getenv("MESA_FX_POINTCAST") != NULL);
+   /* [0.1.108-defer candidate] RETROGL_DEFER / RETROGL_TEST_WHITE: the
+    * extension calls get their flushing (and whitening) thunks; with both
+    * off the table is left as it is */
+   fxdf_hook_ext(&config->Glide);
 
    END_BOARD_LOCK();
    return 1;

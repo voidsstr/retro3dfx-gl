@@ -154,6 +154,7 @@ fxDDClearColor(GLcontext * ctx, const GLfloat color[4])
 extern unsigned long rgl_swaps;
 extern int rgl_armed;
 extern void rgl_sync_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+extern void rgl_log_x(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* fxwgl.c */
 extern void rgl_maybe_arm_x(const char *why);
 extern int rgl_sync_level_x(void);
 
@@ -1656,7 +1657,7 @@ fxDDFinish(GLcontext * ctx)
  * update (.124, 2026-10-02). GL_VERSION keeps Mesa's own answer first
  * ("1.2 Mesa 6.2.2"), so a game that parses the leading major.minor reads
  * what it always read. The build script refreshes the tag in this one line. */
-static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.108-int]";
+static const char rgl_build_tag[] = "[voodoo-cleanroom 0.1.108-defer]";
 
 /* KW: Put the word Mesa in the render string because quakeworld
  * checks for this rather than doing a glGet(GL_MAX_TEXTURE_SIZE).
@@ -1818,8 +1819,18 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
       return 0;
    }
 
+   /* [0.1.108-defer candidate] RETROGL_DEFER and the byte-slope test knobs
+    * (fxdefer.h), read once a process; one line when any is set */
+   fxdf_read_switches();
+   if (fxdf_budget > 0 || fxdf_wdepth || fxdf_white)
+      rgl_log_x("RETROGL_DEFER=%d RETROGL_TEST_WDEPTH=%d RETROGL_TEST_WHITE=%d%s",
+              fxdf_budget, fxdf_wdepth, fxdf_white,
+              (fxdf_wdepth || fxdf_white) ? " (a test knob: the picture is wrong on purpose)" : "");
+
    if (fxMesa->haveZBuffer) {
-      grDepthBufferMode(GR_DEPTHBUFFER_ZBUFFER);
+      /* RETROGL_TEST_WDEPTH=1: W depth, no emulation - Glide then sends no
+       * Z word (bytes/README.md section 5.1); the picture is wrong */
+      grDepthBufferMode(fxdf_wdepth ? GR_DEPTHBUFFER_WBUFFER : GR_DEPTHBUFFER_ZBUFFER);
    }
 
    if (!fxMesa->bgrOrder) {
@@ -1871,6 +1882,11 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
    /* Install customized pipeline */
    _tnl_destroy_pipeline(ctx);
    _tnl_install_pipeline(ctx, fx_pipeline);
+   /* [0.1.108-defer candidate] FX_PROFILE: B's step-0 kcyc_vtx (fxtris.c) */
+   {
+      extern void fxb0_time_vertex_stage(GLcontext *ctx);
+      fxb0_time_vertex_stage(ctx);
+   }
 
    fxAllocVB(ctx);
 
@@ -1918,6 +1934,9 @@ fxDDInitFxMesaContext(fxMesaContext fxMesa)
 void
 fxDDDestroyFxMesaContext(fxMesaContext fxMesa)
 {
+   /* [0.1.108-defer candidate] RETROGL_DEFER: a held call points into the
+    * vertex store freed below */
+   fxdf_flush_ctx();
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face textures go
     * while the shared texture list is whole (fxcube.c fxcfFreeAll) */
    fxcfFreeAll(fxMesa->glCtx);
