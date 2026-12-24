@@ -1587,6 +1587,22 @@ fxnvr_run(GLcontext *ctx)
          (slot) = (fn); \
    } while (0)
 
+/* the ratio mode's hooks on ctx->Driver: fxdd.c fxSetupDDPointers assigns
+ * every one of these slots again - at fxMesaMakeCurrent, after fxnvInstall
+ * ran at the context's creation - and calls this at its end when the ratio
+ * mode is on, so the hooks hold across a make-current (NVR_HOOK keeps the
+ * first original and replaces only that) */
+void
+fxnvRatioHooks(GLcontext *ctx)
+{
+   NVR_HOOK(ctx->Driver.TexImage2D, nvr_ti2d_o, nvr_TexImage2D);
+   NVR_HOOK(ctx->Driver.TexSubImage2D, nvr_tsi2d_o, nvr_TexSubImage2D);
+   NVR_HOOK(ctx->Driver.CompressedTexImage2D, nvr_cti2d_o, nvr_CompressedTexImage2D);
+   NVR_HOOK(ctx->Driver.CompressedTexSubImage2D, nvr_ctsi2d_o, nvr_CompressedTexSubImage2D);
+   NVR_HOOK(ctx->Driver.DeleteTexture, nvr_del_o, nvr_DeleteTexture);
+   NVR_HOOK(ctx->Driver.Clear, nvr_clear_o, nvr_Clear);
+}
+
 /* fxnvInstall, the ratio mode: the context's state and every hook above. No
  * memory: P4 is drawn as the flat mode draws it (fxnvsetup.h), and said so */
 static void
@@ -1615,12 +1631,7 @@ fxnvRatioInit(GLcontext *ctx)
       ctx->Exec->DrawElements = nvr_DrawElements;
    if (ctx->Exec->DrawRangeElements == nvr_dre_o)
       ctx->Exec->DrawRangeElements = nvr_DrawRangeElements;
-   NVR_HOOK(ctx->Driver.TexImage2D, nvr_ti2d_o, nvr_TexImage2D);
-   NVR_HOOK(ctx->Driver.TexSubImage2D, nvr_tsi2d_o, nvr_TexSubImage2D);
-   NVR_HOOK(ctx->Driver.CompressedTexImage2D, nvr_cti2d_o, nvr_CompressedTexImage2D);
-   NVR_HOOK(ctx->Driver.CompressedTexSubImage2D, nvr_ctsi2d_o, nvr_CompressedTexSubImage2D);
-   NVR_HOOK(ctx->Driver.DeleteTexture, nvr_del_o, nvr_DeleteTexture);
-   NVR_HOOK(ctx->Driver.Clear, nvr_clear_o, nvr_Clear);
+   fxnvRatioHooks(ctx);
    rgl_log("nv10: ratio mode - P4 by its call (H0 over the index list, the cull, the "
            "partner skip, the ratio x2 / x4, the effective lobe's classes; fxnvratio.h)");
 }

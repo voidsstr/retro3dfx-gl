@@ -2632,6 +2632,9 @@ fxSetupDDPointers(GLcontext * ctx)
 
    fxSetupDDSpanPointers(ctx);
    fxDDUpdateDDPointers(ctx, ~0);
+   /* [S5] the ratio mode's hooks on the slots assigned above (fxnvdraw.c) */
+   if (fxMesa->nvr)
+      fxnvRatioHooks(ctx);
 }
 
 

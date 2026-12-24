@@ -1110,6 +1110,7 @@ extern unsigned long fxnvr_n[];
 extern int fxnvRatioRun(GLcontext *ctx, GLuint st);
 extern void fxnvRatioDrawn(GLcontext *ctx);
 extern void fxnvRatioFree(GLcontext *ctx);
+extern void fxnvRatioHooks(GLcontext *ctx);   /* from fxdd.c fxSetupDDPointers */
 /* [retro3dfx 0.1.107-nv10 candidate] S2 (fxnvdraw.c, fxnvmatch.h): the
  * matcher in the place of fxd3_classify under combiners (fxnvClassify, from
  * fx_check_IsInHardware), the fallback bits it saw (fxnvNoteFallback, from
