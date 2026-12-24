@@ -1645,6 +1645,20 @@ fxDDFinish(GLcontext * ctx)
       rgl_sync_x("glFinish: grFlush returned");
 }
 
+/* [0.1.108-defer candidate] glFlush: _mesa_Flush reaches the driver only
+ * through Driver.Flush, and this driver had none, so RETROGL_DEFER's held
+ * calls stayed held until the ICD's next Glide call - an application that
+ * draws to the front buffer, or draws and idles, after glFlush never saw
+ * the last triangles. Make them; no Glide call of its own (with the switch
+ * unset nothing is ever held, so this does nothing at all). */
+static void
+fxDDFlush(GLcontext * ctx)
+{
+   (void) ctx;
+   if (fxdf_n)
+      fxdf_flush_site(FXDF_K_FLUSH);
+}
+
 
 
 
@@ -2622,7 +2636,7 @@ fxSetupDDPointers(GLcontext * ctx)
          break;
    }
    ctx->Driver.Finish = fxDDFinish;
-   ctx->Driver.Flush = NULL;
+   ctx->Driver.Flush = fxDDFlush;   /* [0.1.108-defer] was NULL */
    ctx->Driver.ChooseTextureFormat = fxDDChooseTextureFormat;
    ctx->Driver.TexImage1D = fxDDTexImage1D;
    ctx->Driver.TexImage2D = fxDDTexImage2D;

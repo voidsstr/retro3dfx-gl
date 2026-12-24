@@ -52,7 +52,7 @@ enum {
    FXDF_K_SWAP,     /* grBufferSwap */
    FXDF_K_LFB,      /* an LFB lock, unlock, region read (glReadPixels) or write format */
    FXDF_K_TEXDL,    /* a texture level, palette or NCC table download */
-   FXDF_K_FLUSH,    /* grFlush (glFlush, glFinish) */
+   FXDF_K_FLUSH,    /* glFinish (fxDDFinish's grFlush) and glFlush (fxDDFlush, no Glide call) */
    FXDF_K_CTX,      /* make-current, destroy, open, close, select, get/set state */
    FXDF_K_QUERY,    /* grGet, grGetString, a texture memory query */
    FXDF_K_FULL,     /* the line's own store was full */
