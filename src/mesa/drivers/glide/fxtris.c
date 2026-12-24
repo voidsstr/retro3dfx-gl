@@ -796,6 +796,12 @@ fxdf_log_totals(void)
              t[FXDF_K_PIPE], t[FXDF_K_STATE], t[FXDF_K_DRAW], t[FXDF_K_CLEAR], t[FXDF_K_SWAP],
              t[FXDF_K_LFB], t[FXDF_K_TEXDL], t[FXDF_K_FLUSH], t[FXDF_K_CTX], t[FXDF_K_QUERY],
              t[FXDF_K_FULL]);
+#if FXDF_CHECK
+   {
+      extern void fxdf_chk_report(void);   /* fxdfchk.c: the debug build's check */
+      fxdf_chk_report();
+   }
+#endif
 }
 
 
