@@ -599,14 +599,36 @@ fxdf_rdtsc(void)
    return ((unsigned long long) hi << 32) | lo;
 }
 
-/* the vertex stage, timed (fxdd.c installs it under FX_PROFILE) */
-static GLboolean (*fxb0_vtx_real)(GLcontext *, struct tnl_pipeline_stage *);
+/* the vertex stage, timed (fxdd.c installs it under FX_PROFILE). Mesa's
+ * stage starts as init_vertex_stage, which allocates its store and then
+ * points stage->run at run_vertex_stage and runs that: the wrapper puts
+ * itself back after any call that changed stage->run, and keeps the new
+ * function as the one it times (the first build put itself in once, so the
+ * first run took it out again and kcyc_vtx read 0 for the rest of the
+ * context). The real function is kept per stage, one per live context. */
+#define FXB0_NSTAGE 8
+static struct {
+   struct tnl_pipeline_stage *stage;
+   GLboolean (*real)(GLcontext *, struct tnl_pipeline_stage *);
+} fxb0_vs[FXB0_NSTAGE];
+
 static GLboolean
 fxb0_vtx_timed(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 {
-   const unsigned long long t0 = fxdf_rdtsc();
-   const GLboolean r = fxb0_vtx_real(ctx, stage);
+   unsigned long long t0;
+   GLboolean r;
+   int k;
+   for (k = 0; k < FXB0_NSTAGE && fxb0_vs[k].stage != stage; k++)
+      ;
+   if (k == FXB0_NSTAGE)              /* never: installed with its entry */
+      return GL_TRUE;
+   t0 = fxdf_rdtsc();
+   r = fxb0_vs[k].real(ctx, stage);
    fxb0_vtx_cycles += fxdf_rdtsc() - t0;
+   if (stage->run != fxb0_vtx_timed) {
+      fxb0_vs[k].real = stage->run;
+      stage->run = fxb0_vtx_timed;
+   }
    return r;
 }
 
@@ -615,11 +637,40 @@ fxb0_time_vertex_stage(GLcontext *ctx)
 {
    TNLcontext *tnl = TNL_CONTEXT(ctx);
    struct tnl_pipeline_stage *s = &tnl->pipeline.stages[0];
+   int k, free_k = -1;
    fxdf_read_switches();
    if (!fxdf_prof || tnl->pipeline.nr_stages < 1 || s->run != _tnl_vertex_transform_stage.run)
       return;
-   fxb0_vtx_real = s->run;
+   for (k = 0; k < FXB0_NSTAGE; k++) {
+      if (fxb0_vs[k].stage == s)
+         break;
+      if (!fxb0_vs[k].stage && free_k < 0)
+         free_k = k;
+   }
+   if (k == FXB0_NSTAGE) {
+      if (free_k < 0)
+         return;                       /* more live contexts than entries: untimed */
+      k = free_k;
+   }
+   fxb0_vs[k].stage = s;
+   fxb0_vs[k].real = s->run;
    s->run = fxb0_vtx_timed;
+}
+
+/* fxdd.c fxDDDestroyFxMesaContext, before tnl's pipeline goes: the entry is
+ * free for the next context (DOOM 3 makes nine in one run) */
+void
+fxb0_forget_vertex_stage(GLcontext *ctx)
+{
+   struct tnl_pipeline_stage *s = &TNL_CONTEXT(ctx)->pipeline.stages[0];
+   int k;
+   for (k = 0; k < FXB0_NSTAGE; k++)
+      if (fxb0_vs[k].stage == s) {
+         if (s->run == fxb0_vtx_timed)
+            s->run = fxb0_vs[k].real;
+         fxb0_vs[k].stage = NULL;
+         fxb0_vs[k].real = NULL;
+      }
 }
 
 /* fxBuildVertices's time (fxvb.c) */

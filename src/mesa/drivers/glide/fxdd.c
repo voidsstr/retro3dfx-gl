@@ -1937,6 +1937,12 @@ fxDDDestroyFxMesaContext(fxMesaContext fxMesa)
    /* [0.1.108-defer candidate] RETROGL_DEFER: a held call points into the
     * vertex store freed below */
    fxdf_flush_ctx();
+   /* [0.1.108-defer candidate] FX_PROFILE: B's step-0 kcyc_vtx timer lets go
+    * of this context's vertex stage before tnl destroys it (fxtris.c) */
+   {
+      extern void fxb0_forget_vertex_stage(GLcontext *ctx);
+      fxb0_forget_vertex_stage(fxMesa->glCtx);
+   }
    /* [retro3dfx 0.1.94] RETROGL_CUBEMAP=face: the hidden face textures go
     * while the shared texture list is whole (fxcube.c fxcfFreeAll) */
    fxcfFreeAll(fxMesa->glCtx);
