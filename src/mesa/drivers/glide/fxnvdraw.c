@@ -72,6 +72,7 @@
 #include "fxnvmatch.h"
 #include "fxnvhw.h"      /* [S3] fxnvh_state: the state a kind is drawn with */
 #include "fxnvspec.h"    /* [S4] fxnvs_state: P4 in the flat mode, and the others' */
+#include "fxnvratio.h"   /* [S5] the ratio mode: its rule, its calls, the partner skip */
 #include "fxrlog.h"
 
 /* ---- the counts (process-wide, as S1's) ----------------------------------- */
@@ -85,6 +86,7 @@ static unsigned long nvd_prog[7];                /* [S3] drawn with a program: n
                                                     * [S4] and 12 */
 static unsigned long nvd_soft, nvd_softdrop;     /* draws: a converted fallback */
 static unsigned long nvd_lookups, nvd_misses;    /* the matcher's, destroyed contexts */
+static unsigned long nvd_cull;                   /* [S5] runs the ratio mode did not draw */
 #define NVD_UNK 8
 static unsigned int nvd_unk_hash[NVD_UNK];       /* the first 8 unknown programs */
 static unsigned long nvd_unk_n[NVD_UNK];
@@ -1052,6 +1054,7 @@ nvd_unknown(unsigned int h)
 #define NVD_P2 10
 #define NVD_P2V 11
 #define NVD_P4 12
+#define NVD_CULL 13   /* [S5] the ratio mode: a culled P4, a skipped P5 (fxnvratio.h) */
 
 static int
 nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
@@ -1061,7 +1064,7 @@ nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
    if (fxMesa->fallback)
       return NVD_SW;
    switch (fxMesa->d3state) {
-   case FXD3S_SKIP:       return NVD_DROP;
+   case FXD3S_SKIP:       return fxMesa->d3why == FXD3_WHY_NV_CULL ? NVD_CULL : NVD_DROP;
    case FXD3S_NV_ZERO:    return NVD_ZERO;
    case FXD3S_NV_FALLOFF: return NVD_P1;
    case FXD3S_NV_AMB:     return NVD_A;
@@ -1080,7 +1083,8 @@ nvd_act(GLcontext *ctx, fxMesaContext fxMesa)
 }
 
 static const char *const nvd_actname[] = { "zero", "drop", "rm", "sw", "hw", "?",
-                                           "p1", "a", "av", "p35", "p2", "p2v", "p4" };
+                                           "p1", "a", "av", "p35", "p2", "p2v", "p4",
+                                           "cull" };
 
 static void
 nvd_count(fxMesaContext fxMesa, int act)
@@ -1102,6 +1106,7 @@ nvd_count(fxMesaContext fxMesa, int act)
    switch (act) {
    case NVD_ZERO: nvd_zero++; break;
    case NVD_DROP: nvd_drop++; break;
+   case NVD_CULL: nvd_cull++; break;
    case NVD_RM:   nvd_rm++; break;
    case NVD_SW:   nvd_sw++; break;
    case NVD_P1: case NVD_A: case NVD_AV: case NVD_P35: case NVD_P2: case NVD_P2V:
@@ -1266,20 +1271,32 @@ fxnvHwState(GLcontext *ctx, GLuint *why)
    in.shared = fxMesa->haveGlobalPaletteTexture != 0;
    in.d3mode = fxd3_mode_cur;
    in.rgb = fxnv_s1_fallback(m[RCOMP], m[GCOMP], m[BCOMP]) == FXNV_S1_DROP;
-   /* [S4] P4 in the flat mode (fxnvspec.h); every other state fxnvhw.h's */
-   st = fxnvs_state(&in, fxnv10_mode_cur == FXNV_FLAT ? FXNVS_P4_FLAT : FXNVS_P4_ZERO, &w);
+   /* [S4] P4 in the flat mode (fxnvspec.h); [S5] and in the ratio mode
+    * (fxnvratio.h fxnvr_p4_rule); every other state fxnvhw.h's */
+   st = fxnvs_state(&in, fxnvr_p4_rule(fxnv10_mode_cur), &w);
    *why = w;
    if (ctx->NVCombine.serial != fxMesa->nvSerial) {
       fxMesa->nvSerial = ctx->NVCombine.serial;
       fxMesa->new_state |= FX_NEW_TEXTURING;
    }
+   /* [S5] the ratio mode: a culled P4, or a P5 of the culled call, is not
+    * drawn (fxnvsetup.h fxnvRatioRun) */
+   if (fxMesa->nvr && fxnvRatioRun(ctx, (GLuint) st)) {
+      *why = FXD3_WHY_NV_CULL;
+      return FXD3S_SKIP;
+   }
    return (GLuint) st;
 }
 
-/* [S3] fxvb.c fxChooseVertexState: the units an NV state's vertices carry */
+/* [S3] fxvb.c fxChooseVertexState: the units an NV state's vertices carry;
+ * [S5] a P4 the ratio mode set up with the ratio carries both (the lobe's
+ * coordinates from unit 1 on TMU0, the bump map's from unit 0 on TMU1) */
 GLuint
-fxnvEmitUnits(GLuint st, GLuint enabled)
+fxnvEmitUnits(GLcontext *ctx, GLuint st, GLuint enabled)
 {
+   const struct fxnvr_ctx *r = FX_CONTEXT(ctx)->nvr;
+   if (st == FXD3S_NV_SPEC && r && r->setmap == FXNVR_MAP_RATIO)
+      return enabled & 3u;
    return fxnvs_emit_units((int) st, enabled);
 }
 
@@ -1300,6 +1317,312 @@ fxnvNoteFallback(GLcontext *ctx, GLuint raw, int act)
    c->soft = act != 0;
    if (act)
       c->why = FXNVM_WHY_SOFT;
+}
+
+/* ---- [S5] the ratio mode (RETROGL_NV10=ratio; fxnvratio.h, fxnvsetup.h) ------------
+ *
+ * Installed only where the extension is advertised in the ratio mode
+ * (fxnvRatioInit): every other mode, and the ARB path, reach none of it.
+ *  - glDrawElements / glDrawRangeElements are recorded (fxnvratio.h struct
+ *    fxnvr_call) while they are drawn, so a P4's decision reads the whole
+ *    call - its index list, and unit 1's array as it was at the call: the
+ *    TNL module re-points the arrays while it draws. Wrapped in the TNL
+ *    module's vertex format (what the dispatch swaps in) and in the dispatch
+ *    where it is already there; the vertices stored before a call are drawn
+ *    before it is recorded, and a small call's own (the TNL module draws one
+ *    through the immediate interface) before it ends.
+ *  - the texel facts (fxnvsetup.h fxnvr_tex_get) are taken again after every
+ *    image specification of the texture, and freed with its driver data.
+ *  - the pipeline run (fxnvr_run, around fxnv_run): the check that decides
+ *    a run is forced where its answer can differ with no GL state change - a
+ *    P4 of a call not yet decided, the run after a run that was not drawn, a
+ *    colour run while the partner skip is armed; after the run, TMU1's scale
+ *    goes back and the partner skip ends at a run that wrote alpha. A clear
+ *    that writes alpha ends it too. */
+
+static void (GLAPIENTRYP nvr_de_o)(GLenum, GLsizei, GLenum, const GLvoid *);
+static void (GLAPIENTRYP nvr_dre_o)(GLenum, GLuint, GLuint, GLsizei, GLenum, const GLvoid *);
+static void (*nvr_ti2d_o)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint, GLenum,
+                          GLenum, const GLvoid *, const struct gl_pixelstore_attrib *,
+                          struct gl_texture_object *, struct gl_texture_image *);
+static void (*nvr_tsi2d_o)(GLcontext *, GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum,
+                           GLenum, const GLvoid *, const struct gl_pixelstore_attrib *,
+                           struct gl_texture_object *, struct gl_texture_image *);
+static void (*nvr_cti2d_o)(GLcontext *, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLsizei,
+                           const GLvoid *, struct gl_texture_object *,
+                           struct gl_texture_image *);
+static void (*nvr_ctsi2d_o)(GLcontext *, GLenum, GLint, GLint, GLint, GLsizei, GLint, GLenum,
+                            GLsizei, const GLvoid *, struct gl_texture_object *,
+                            struct gl_texture_image *);
+static void (*nvr_del_o)(GLcontext *, struct gl_texture_object *);
+static void (*nvr_clear_o)(GLcontext *, GLbitfield, GLboolean, GLint, GLint, GLint, GLint);
+
+static int
+nvr_tsize(GLenum type)
+{
+   return type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2
+        : type == GL_UNSIGNED_INT ? 4 : 0;
+}
+
+/* an array's first element, through its buffer object (NULL: a buffer with
+ * no store, or the offset past it); *limit its bytes from there (0: client
+ * memory) */
+static const GLubyte *
+nvr_array(const struct gl_client_array *a, unsigned long *limit)
+{
+   const struct gl_buffer_object *b = a->BufferObj;
+   *limit = 0;
+   if (b && b->Name) {
+      const unsigned long off = (unsigned long) a->Ptr;
+      if (!b->Data || off >= (unsigned long) b->Size)
+         return NULL;
+      *limit = (unsigned long) b->Size - off;
+      return (const GLubyte *) b->Data + off;
+   }
+   return (const GLubyte *) a->Ptr;
+}
+
+/* the call recorded (1) - under combiners, outside glBegin/glEnd, an index
+ * list it can read (the element buffer's bounds as Mesa checks them) - else
+ * 0 and the call is drawn as it is */
+static int
+nvr_begin(GLcontext *ctx, struct fxnvr_ctx *r, GLsizei count, GLenum type,
+          const GLvoid *indices)
+{
+   const struct gl_buffer_object *eb = ctx->Array.ElementArrayBufferObj;
+   const struct gl_client_array *t1 = &ctx->Array.TexCoord[1];
+   const int ts = nvr_tsize(type);
+   struct fxnvr_call *c = &r->call;
+   const GLubyte *idx = (const GLubyte *) indices;
+   unsigned long lim;
+
+   if (c->active || !ctx->NVCombine.enabled || !ts || count <= 0
+       || ctx->Driver.CurrentExecPrimitive != PRIM_OUTSIDE_BEGIN_END)
+      return 0;
+   if (eb && eb->Name) {
+      const unsigned long off = (unsigned long) indices;
+      if (!eb->Data || off > (unsigned long) eb->Size
+          || (unsigned long) count > ((unsigned long) eb->Size - off) / (unsigned long) ts)
+         return 0;
+      idx = (const GLubyte *) eb->Data + off;
+   }
+   if (!idx)
+      return 0;
+   FLUSH_VERTICES(ctx, 0);
+   if (++r->seq == 0)
+      r->seq = 1;
+   c->seq = r->seq;
+   c->idx = idx;
+   c->tsize = ts;
+   c->count = (unsigned int) count;
+   c->key.v = nvr_array(&ctx->Array.Vertex, &lim);
+   c->key.vstride = (int) ctx->Array.Vertex.StrideB;
+   c->key.idx = idx;
+   c->key.type = (int) type;
+   c->key.count = (int) count;
+   c->h = NULL;
+   c->hstride = 0;
+   c->hlimit = 0;
+   c->hsize = t1->Enabled ? (int) t1->Size : 0;
+   if (t1->Enabled && t1->Size >= 3 && t1->Type == GL_FLOAT && t1->StrideB > 0) {
+      c->h = nvr_array(t1, &c->hlimit);
+      c->hstride = (unsigned int) t1->StrideB;
+   }
+   c->active = 1;
+   return 1;
+}
+
+static void
+nvr_end(GLcontext *ctx, struct fxnvr_ctx *r)
+{
+   FLUSH_VERTICES(ctx, 0);
+   r->call.active = 0;
+}
+
+static void GLAPIENTRY
+nvr_DrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
+{
+   GET_CURRENT_CONTEXT(ctx);
+   struct fxnvr_ctx *r = FX_CONTEXT(ctx)->nvr;
+   if (r && nvr_begin(ctx, r, count, type, indices)) {
+      nvr_de_o(mode, count, type, indices);
+      nvr_end(ctx, r);
+   }
+   else
+      nvr_de_o(mode, count, type, indices);
+}
+
+static void GLAPIENTRY
+nvr_DrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type,
+                      const GLvoid *indices)
+{
+   GET_CURRENT_CONTEXT(ctx);
+   struct fxnvr_ctx *r = FX_CONTEXT(ctx)->nvr;
+   if (r && nvr_begin(ctx, r, count, type, indices)) {
+      nvr_dre_o(mode, start, end, count, type, indices);
+      nvr_end(ctx, r);
+   }
+   else
+      nvr_dre_o(mode, start, end, count, type, indices);
+}
+
+/* a texture's texel facts, stale after an image specification */
+static void
+nvr_stale(struct gl_texture_object *t)
+{
+   if (t && t->DriverData) {
+      struct fxnvr_tex *x = (struct fxnvr_tex *) fxTMGetTexInfo(t)->nvrTex;
+      if (x)
+         x->valid = 0;
+   }
+}
+
+static void
+nvr_TexImage2D(GLcontext *ctx, GLenum target, GLint level, GLint internalFormat, GLint width,
+               GLint height, GLint border, GLenum format, GLenum type, const GLvoid *pixels,
+               const struct gl_pixelstore_attrib *packing, struct gl_texture_object *t,
+               struct gl_texture_image *img)
+{
+   nvr_ti2d_o(ctx, target, level, internalFormat, width, height, border, format, type, pixels,
+              packing, t, img);
+   nvr_stale(t);
+}
+
+static void
+nvr_TexSubImage2D(GLcontext *ctx, GLenum target, GLint level, GLint x, GLint y, GLsizei width,
+                  GLsizei height, GLenum format, GLenum type, const GLvoid *pixels,
+                  const struct gl_pixelstore_attrib *packing, struct gl_texture_object *t,
+                  struct gl_texture_image *img)
+{
+   nvr_tsi2d_o(ctx, target, level, x, y, width, height, format, type, pixels, packing, t, img);
+   nvr_stale(t);
+}
+
+static void
+nvr_CompressedTexImage2D(GLcontext *ctx, GLenum target, GLint level, GLint internalFormat,
+                         GLsizei width, GLsizei height, GLint border, GLsizei size,
+                         const GLvoid *data, struct gl_texture_object *t,
+                         struct gl_texture_image *img)
+{
+   nvr_cti2d_o(ctx, target, level, internalFormat, width, height, border, size, data, t, img);
+   nvr_stale(t);
+}
+
+static void
+nvr_CompressedTexSubImage2D(GLcontext *ctx, GLenum target, GLint level, GLint x, GLint y,
+                            GLsizei width, GLint height, GLenum format, GLsizei size,
+                            const GLvoid *data, struct gl_texture_object *t,
+                            struct gl_texture_image *img)
+{
+   nvr_ctsi2d_o(ctx, target, level, x, y, width, height, format, size, data, t, img);
+   nvr_stale(t);
+}
+
+/* the facts go with the driver data (this hook needs no context state: the
+ * shared state is freed after fxnvDestroy) */
+static void
+nvr_DeleteTexture(GLcontext *ctx, struct gl_texture_object *t)
+{
+   if (t && t->DriverData) {
+      tfxTexInfo *ti = fxTMGetTexInfo(t);
+      if (ti->nvrTex) {
+         FREE(ti->nvrTex);
+         ti->nvrTex = NULL;
+      }
+   }
+   nvr_del_o(ctx, t);
+}
+
+static void
+nvr_Clear(GLcontext *ctx, GLbitfield mask, GLboolean all, GLint x, GLint y, GLint w, GLint h)
+{
+   struct fxnvr_ctx *r = FX_CONTEXT(ctx)->nvr;
+   if (r && r->skip.armed && ctx->Color.ColorMask[ACOMP]
+       && (mask & ~(GLbitfield) (DD_DEPTH_BIT | DD_STENCIL_BIT | DD_ACCUM_BIT))) {
+      r->skip.armed = 0;
+      fxnvr_n[FXNVR_C_DISARM]++;
+   }
+   nvr_clear_o(ctx, mask, all, x, y, w, h);
+}
+
+/* tnl->Driver.RunPipeline in the ratio mode */
+static void
+fxnvr_run(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct fxnvr_ctx *r = fxMesa->nvr;
+   int drawn;
+
+   if (!r) {
+      fxnv_run(ctx);
+      return;
+   }
+   r->inrun = 1;
+   r->culled = 0;
+   r->skipped = 0;
+   if (ctx->NVCombine.enabled && !(fxMesa->new_gl_state & _FX_NEW_IS_IN_HARDWARE)) {
+      const GLuint st = fxMesa->d3state;
+      const unsigned long want = r->call.active ? r->call.seq : 0ul;
+      if ((st == FXD3S_NV_SPEC && (!r->decided || r->dseq != want))
+          || (st == FXD3S_SKIP && fxMesa->d3why == FXD3_WHY_NV_CULL)
+          || (st == FXD3S_NV_COLOR && r->skip.armed))
+         fxMesa->new_gl_state |= _NEW_HINT;   /* fxtris.c fxRunPipeline: the check */
+   }
+   fxnv_run(ctx);
+   fxnvRatioDrawn(ctx);
+   drawn = !(fxMesa->d3state == FXD3S_SKIP && !fxMesa->fallback);
+   if (r->skip.armed) {
+      fxnvr_skip_after(&r->skip, r->culled, r->skipped,
+                       drawn && ctx->RenderMode == GL_RENDER && ctx->Color.ColorMask[ACOMP]);
+      if (!r->skip.armed)
+         fxnvr_n[FXNVR_C_DISARM]++;
+   }
+   r->inrun = 0;
+}
+
+#define NVR_HOOK(slot, o, fn) do { \
+      if (!(o)) \
+         (o) = (slot); \
+      if ((slot) == (o)) \
+         (slot) = (fn); \
+   } while (0)
+
+/* fxnvInstall, the ratio mode: the context's state and every hook above. No
+ * memory: P4 is drawn as the flat mode draws it (fxnvsetup.h), and said so */
+static void
+fxnvRatioInit(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   TNLcontext *tnl = TNL_CONTEXT(ctx);
+   struct fxnvr_ctx *r;
+
+   if (fxMesa->nvr)
+      return;
+   r = (struct fxnvr_ctx *) CALLOC(sizeof(struct fxnvr_ctx));
+   if (!r) {
+      rgl_log("nv10: no memory for the ratio mode (%u bytes) - P4 is drawn with the flat "
+              "mode's lobe", (unsigned) sizeof(struct fxnvr_ctx));
+      return;
+   }
+   r->setreq = r->setmap = FXNVR_MAP_NONE;
+   r->setlobe = r->setshift = r->setcls = r->setwhy = -1;
+   fxMesa->nvr = r;
+   if (tnl->Driver.RunPipeline == fxnv_run)
+      tnl->Driver.RunPipeline = fxnvr_run;
+   NVR_HOOK(tnl->exec_vtxfmt.DrawElements, nvr_de_o, nvr_DrawElements);
+   NVR_HOOK(tnl->exec_vtxfmt.DrawRangeElements, nvr_dre_o, nvr_DrawRangeElements);
+   if (ctx->Exec->DrawElements == nvr_de_o)
+      ctx->Exec->DrawElements = nvr_DrawElements;
+   if (ctx->Exec->DrawRangeElements == nvr_dre_o)
+      ctx->Exec->DrawRangeElements = nvr_DrawRangeElements;
+   NVR_HOOK(ctx->Driver.TexImage2D, nvr_ti2d_o, nvr_TexImage2D);
+   NVR_HOOK(ctx->Driver.TexSubImage2D, nvr_tsi2d_o, nvr_TexSubImage2D);
+   NVR_HOOK(ctx->Driver.CompressedTexImage2D, nvr_cti2d_o, nvr_CompressedTexImage2D);
+   NVR_HOOK(ctx->Driver.CompressedTexSubImage2D, nvr_ctsi2d_o, nvr_CompressedTexSubImage2D);
+   NVR_HOOK(ctx->Driver.DeleteTexture, nvr_del_o, nvr_DeleteTexture);
+   NVR_HOOK(ctx->Driver.Clear, nvr_clear_o, nvr_Clear);
+   rgl_log("nv10: ratio mode - P4 by its call (H0 over the index list, the cull, the "
+           "partner skip, the ratio x2 / x4, the effective lobe's classes; fxnvratio.h)");
 }
 
 /* fxdd.c fxDDInitExtensions, where fxnv10_installs(): the matcher (where the
@@ -1344,6 +1667,8 @@ fxnvInstall(GLcontext *ctx, int advertised)
       if (tnl->Driver.RunPipeline == nvd_prev)
          tnl->Driver.RunPipeline = fxnv_run;
    }
+   if (advertised && fxnv10_mode_cur == FXNV_RATIO)   /* [S5] */
+      fxnvRatioInit(ctx);
    if (nvt_f) {
       char b[96];
       nvt_wrap(ctx);
@@ -1419,14 +1744,45 @@ fxnvDestroy(fxMesaContext fxMesa)
               nvd_prog[6], fxnv_p4_setups, fxnv_p4_built, fxnv_p4_loads, fxnv_p4_tmu1,
               fxnv_p4_starts, fxnv_p4_fb[FXNVS_FB_NOTNORM], fxnv_p4_fb[FXNVS_FB_SIZE],
               fxnv_p4_fb[FXNVS_FB_NOTABLE], fxnv_p4_noscale);
+      /* [S5] the ratio mode (fxnvratio.h, fxnvsetup.h, above) */
+      if (fxnv10_mode_cur == FXNV_RATIO) {
+         const unsigned long *n = fxnvr_n;
+         rgl_log("nv10 ratio: P4 render starts (the p4 line's drawn is every mapping's) - "
+                 "the ratio x2 by lobe (31.4/45/60/75 degrees) %lu/%lu/%lu/%lu, x4 (75 degrees) "
+                 "%lu; the effective lobe by class (10/20/30/40 degrees) %lu/%lu/%lu/%lu, of "
+                 "those incoherent %lu, H0 beyond 75 degrees %lu, unpaletted %lu, one TMU %lu; "
+                 "_flat's true lobe %lu; the zero corner %lu; no table %lu. Not drawn: culled "
+                 "calls %lu, culled runs %lu, P5 runs skipped %lu (%lu run(s) in all, the cull "
+                 "counts %lu and %lu); skips ended by an alpha writer %lu; colour runs while "
+                 "armed with no recorded call %lu (drawn). Decisions from the call %lu (indices "
+                 "%lu, vertices %lu), with a zero, Inf or NaN H %lu, spanning too much %lu; "
+                 "from the texture alone %lu; later runs of a decided call %lu. G tables sent "
+                 "%lu, kept %lu; class tables made %lu; texture scans %lu; ratio setups with "
+                 "the textures on the wrong TMUs %lu (must be 0), with a bump map not P_8 %lu; "
+                 "P4 setups outside a draw %lu",
+                 n[FXNVR_C_RATIO2], n[FXNVR_C_RATIO2 + 1], n[FXNVR_C_RATIO2 + 2],
+                 n[FXNVR_C_RATIO2 + 3], n[FXNVR_C_RATIO4], n[FXNVR_C_EFF], n[FXNVR_C_EFF + 1],
+                 n[FXNVR_C_EFF + 2], n[FXNVR_C_EFF + 3], n[FXNVR_C_EFFWHY + FXNVR_EFF_INCOH],
+                 n[FXNVR_C_EFFWHY + FXNVR_EFF_FAR], n[FXNVR_C_EFFWHY + FXNVR_EFF_UNPAL],
+                 n[FXNVR_C_EFFWHY + FXNVR_EFF_ONE], n[FXNVR_C_FLAT], n[FXNVR_C_ZERO],
+                 n[FXNVR_C_NOTAB], n[FXNVR_C_CULLCALL], n[FXNVR_C_CULLRUN], n[FXNVR_C_SKIP],
+                 n[FXNVR_C_CULLRUN] + n[FXNVR_C_SKIP], nvd_cull, fxnv_culled,
+                 n[FXNVR_C_DISARM], n[FXNVR_C_NOKEY], n[FXNVR_C_CALLS], n[FXNVR_C_IDX],
+                 n[FXNVR_C_VTX], n[FXNVR_C_BADH], n[FXNVR_C_BIG], n[FXNVR_C_RUNS],
+                 n[FXNVR_C_REUSE], n[FXNVR_C_GSENT], n[FXNVR_C_GKEPT], n[FXNVR_C_CLASS],
+                 n[FXNVR_C_SCANS], n[FXNVR_C_PLACE], n[FXNVR_C_NOTP8], n[FXNVR_C_OUTRUN]);
+      }
    }
    if (c) {
       FREE(c);
       fxMesa->nvm = NULL;
    }
-   /* [S4] the lobes (the shared texture list is still whole here) */
-   if (fxMesa->glCtx)
+   /* [S4] the lobes (the shared texture list is still whole here); [S5] the
+    * ratio mode's class tables and state */
+   if (fxMesa->glCtx) {
       fxnvSpecFree(fxMesa->glCtx);
+      fxnvRatioFree(fxMesa->glCtx);
+   }
    if (nvt_f && !nvt_cut) {
       char b[64];
       _snprintf(b, sizeof(b), "destroy context %d", nvt_ctxno(fxMesa->glCtx));

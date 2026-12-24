@@ -773,7 +773,7 @@ fx_emit_units(GLcontext *ctx)
 {
    const GLuint st = FX_CONTEXT(ctx)->d3state;
    if (FXD3S_IS_NV(st))
-      return fxnvEmitUnits(st, ctx->Texture._EnabledUnits);
+      return fxnvEmitUnits(ctx, st, ctx->Texture._EnabledUnits);
    return fxd3_emit_units(ctx->Texture._EnabledUnits, st == FXD3S_DOT3, st == FXD3S_DOT3V);
 }
 

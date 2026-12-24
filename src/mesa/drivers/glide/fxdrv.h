@@ -326,6 +326,11 @@ typedef struct tfxTexInfo_t
 				 * the writes keep coming; [0.1.92 review] a
 				 * specification more than FXTC_QUICK_SWAPS swaps
 				 * after its last write clears it (a reload) */
+   void *nvrTex;		/* [retro3dfx 0.1.107-nv10] S5, RETROGL_NV10=ratio only:
+				 * its facts as a bump map (fxnvratio.h struct
+				 * fxnvr_tex, fxnvsetup.h), freed by fxnvdraw.c's
+				 * DeleteTexture hook; NULL from the CALLOC in
+				 * every other mode. Last, so nothing above moves */
 }
 tfxTexInfo;
 
@@ -459,6 +464,7 @@ typedef void (*fx_line_func) (fxMesaContext, GrVertex *, GrVertex *);
 typedef void (*fx_point_func) (fxMesaContext, GrVertex *);
 
 struct fxnvm_ctx;   /* [retro3dfx 0.1.107-nv10 candidate] fxnvmatch.h */
+struct fxnvr_ctx;   /* [retro3dfx 0.1.107-nv10] S5: fxnvratio.h */
 
 struct tfxMesaContext
 {
@@ -679,6 +685,11 @@ struct tfxMesaContext
    GLfloat nvP4Zc[4];
    GLfloat nvP4Scale[4];
    GLboolean nvP4Put;
+   /* [0.1.107-nv10] S5: P4 in the ratio mode (fxnvratio.h; fxnvdraw.c
+    * fxnvInstall makes it where RETROGL_NV10=ratio, fxnvsetup.h
+    * fxnvRatioFree frees it); NULL from the context's calloc in every other
+    * mode. Last, so nothing above moves */
+   struct fxnvr_ctx *nvr;
 };
 
 
@@ -1034,6 +1045,8 @@ extern int TDFX_DEBUG;
 #define FXD3S_IS_NV(st) ((st) >= FXD3S_NV_ZERO)
 #define FXD3_WHY_NV_UNKNOWN 8
 #define FXD3_WHY_NV_SOFT    9
+#define FXD3_WHY_NV_CULL   10   /* [S5] RETROGL_NV10=ratio: a P4 whose F is 0 on every
+                                 * pixel, or a P5 after it (fxnvratio.h) - not drawn */
 /* fxtris.c render_index bit of a face draw (beside FX_FALLBACK_BIT & co) */
 #define FX_CUBE_BIT 0x20
 /* [retro3dfx 0.1.100] render_index bit of a vertex-mode DOT3 draw whose
@@ -1088,6 +1101,15 @@ extern const char *fxwgl_exe_path(void);
 #include "fxnvhw.h"     /* [S3] the states' programs and the palette owner's keys (pure C) */
 extern int fxnv10_mode_cur, fxnv10_known, fxnv10_adv;
 extern unsigned long fxnv_zero, fxnv_unknown, fxnv_soft, fxnv_softdrop;
+/* [S5] RETROGL_NV10=ratio (fxnvratio.h): the runs not drawn (fxsetup.c, counted
+ * by fxtris.c), the "nv10 ratio" counters (FXNVR_NC of them, fxnvsetup.h), and
+ * what fxnvdraw.c calls in fxnvsetup.h - a P4 run's decision and the partner
+ * skip, the end of a run, the context's teardown */
+extern unsigned long fxnv_culled;
+extern unsigned long fxnvr_n[];
+extern int fxnvRatioRun(GLcontext *ctx, GLuint st);
+extern void fxnvRatioDrawn(GLcontext *ctx);
+extern void fxnvRatioFree(GLcontext *ctx);
 /* [retro3dfx 0.1.107-nv10 candidate] S2 (fxnvdraw.c, fxnvmatch.h): the
  * matcher in the place of fxd3_classify under combiners (fxnvClassify, from
  * fx_check_IsInHardware), the fallback bits it saw (fxnvNoteFallback, from
@@ -1109,7 +1131,7 @@ extern void fxnvDestroy(fxMesaContext fxMesa);
  * counts ARB's), P2 render starts with no light in the vertex mode, drawn
  * white (fxsetup.c) */
 extern GLuint fxnvHwState(GLcontext *ctx, GLuint *why);
-extern GLuint fxnvEmitUnits(GLuint st, GLuint enabled);
+extern GLuint fxnvEmitUnits(GLcontext *ctx, GLuint st, GLuint enabled);   /* [S5] ctx */
 extern GLboolean fxnvVertexUnits(GLcontext *ctx);
 extern unsigned long fxnv_amb_sent, fxnv_amb_kept, fxnv_p2_defer, fxnv_p2_nolight,
                      fxnv_p2tint, fxnv_p2_white_n,

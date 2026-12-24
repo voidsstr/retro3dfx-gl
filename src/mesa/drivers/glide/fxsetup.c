@@ -489,6 +489,7 @@ unsigned long fxnv_zero;     /* combiner states drawn with source alpha 0 (per v
 unsigned long fxnv_unknown;  /* combiner draws dropped: they write R, G or B */
 unsigned long fxnv_soft;     /* software-fallback bits under combiners, converted */
 unsigned long fxnv_softdrop; /* of those, draws dropped (they write R, G or B) */
+unsigned long fxnv_culled;   /* [S5] RETROGL_NV10=ratio: P4s with F = 0, and their P5s, not drawn */
 
 void
 fxDoom3ReadSwitches(void)

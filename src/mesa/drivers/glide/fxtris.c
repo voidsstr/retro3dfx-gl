@@ -1571,10 +1571,14 @@ static void fxRunPipeline( GLcontext *ctx )
          fxcf_soft++;
       else if (fxMesa->d3why == FXD3_WHY_CF_PALETTE)
          fxcf_paletted++;
-      else if (fxMesa->d3why == FXD3_WHY_NV_UNKNOWN)   /* [0.1.107-nv10] fxnv10.h */
-         fxnv_unknown++;
-      else if (fxMesa->d3why == FXD3_WHY_NV_SOFT)
-         fxnv_softdrop++;
+      else if (fxMesa->d3why >= FXD3_WHY_NV_UNKNOWN) {   /* [0.1.107-nv10] fxnv10.h */
+         if (fxMesa->d3why == FXD3_WHY_NV_UNKNOWN)
+            fxnv_unknown++;
+         else if (fxMesa->d3why == FXD3_WHY_NV_SOFT)
+            fxnv_softdrop++;
+         else   /* [S5] FXD3_WHY_NV_CULL (fxnvratio.h): RETROGL_NV10=ratio only */
+            fxnv_culled++;
+      }
       else
          fxcm_skipped++;
       return;
