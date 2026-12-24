@@ -45,6 +45,7 @@
 #include "fxtrilin.h"   /* [retro3dfx 0.1.101 candidate] RETROGL_TRILINEAR */
 #include "fxstrip.h"    /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
 #include "fxd3psse.h"   /* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE */
+#include "fxlodbias.h"  /* [retro3dfx 0.1.106 I4] the LOD bias rule */
 
 /* [retro3dfx] Glide state shadow cache.
  *
@@ -69,6 +70,16 @@ static struct {
     * multitexture cut per-pixel fill by 65% but added ~22ms of fixed
     * per-frame CPU, which is where it went. */
    struct { FxU32 rf, rfac, af, afac, rinv, ainv; } sh_tcomb[2];
+   /* [retro3dfx 0.1.106 I4] the LOD bias each TMU was given last, as float
+    * bits (fxlodbias.h fxlb_changed; fxSetupLodBias) - 32 bits, the width of
+    * a float, which FxU32 (unsigned long) is not on every host */
+   unsigned int sh_lodbias[2];
+   /* [retro3dfx 0.1.106] sh_lbidle[t]: the context whose LOD bias setups of
+    * TMU t would write nothing and change nothing, until one of these drops
+    * it: a write of any TMU's bias, fxSetupLodBiasChanged (the application
+    * set a bias) or the memset above (which leaves no context here). See
+    * fxSetupLodBias. */
+   void *sh_lbidle[2];
 } fxShadow;
 
 /* [retro3dfx] FX_PROFILE=1 per-frame instrumentation.
@@ -297,7 +308,9 @@ static void fx_sh_grColorCombine(GrCombineFunction_t f, GrCombineFactor_t fac,
  * fxsetup.h makes at every texture setup, routed through fxstatetex.h's shadow
  * (why each one is safe to skip, and why the TMU pair goes as a pair, is
  * explained there). Off, each wrapper is one test of fxst_on and then the
- * exact call the ICD always made.
+ * exact call the ICD always made - and, since 0.1.106 (I5), the same drop of
+ * the classic combine shadows it makes with the shadow on, because the call
+ * changed what they describe.
  *
  * Where Glide's combine state can change behind this shadow, and what drops
  * it (checked against every call site in the ICD):
@@ -331,10 +344,13 @@ fx_sh_grColorCombineExt(fxMesaContext fxMesa,
       k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
       if (!fxst_cc(&fxst, k))
          return;
-      /* it turns GR_COMBINEEXT_MODE on: a classic re-issue must go out */
-      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
-      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    }
+   /* it turns GR_COMBINEEXT_MODE on: a classic re-issue must go out.
+    * [retro3dfx 0.1.106 I5] with the shadow off as well - the classic shadow
+    * (0.1.52) is always on, and RETROGL_EXT_SHADOW=0 left it believing the
+    * classic combine it last sent was still in force */
+   memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+   memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    fxMesa->Glide.grColorCombineExt(a, a_mode, b, b_mode, c, c_invert,
                                    d, d_invert, shift, invert);
 }
@@ -353,9 +369,10 @@ fx_sh_grAlphaCombineExt(fxMesaContext fxMesa,
       k[5] = c_invert; k[6] = d; k[7] = d_invert; k[8] = shift; k[9] = invert;
       if (!fxst_ac(&fxst, k))
          return;
-      memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
-      memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    }
+   /* [retro3dfx 0.1.106 I5] shadow on or off, as fx_sh_grColorCombineExt */
+   memset(&fxShadow.sh_ccomb, 0xff, sizeof(fxShadow.sh_ccomb));
+   memset(&fxShadow.sh_acomb, 0xff, sizeof(fxShadow.sh_acomb));
    fxMesa->Glide.grAlphaCombineExt(a, a_mode, b, b_mode, c, c_invert,
                                    d, d_invert, shift, invert);
 }
@@ -379,15 +396,18 @@ fx_sh_grTexCombineExtPair(fxMesaContext fxMesa, GrChipID_t tmu,
       kc[9] = co->Invert;
       if (!fxst_tpair(&fxst, (int) tmu, ka, kc))
          return;
-      /* The 0.1.52 classic grTexCombine shadow is stale from here, on BOTH
-       * TMUs: this pair rewrites the bits grTexCombine set on its own TMU,
-       * and ORs the other TMU's extended masks into that TMU's tmuMaskShadow
-       * bit, which a classic grTexCombine there would reset. (Off, nothing
-       * is dropped - today's behaviour, kept byte-for-byte; on Napalm that
-       * lets the TMU1-texture path skip TMU0's passthrough grTexCombine after
-       * a multitextured setup, leaving TMU0 on the multitexture combine.) */
-      memset(&fxShadow.sh_tcomb, 0xff, sizeof(fxShadow.sh_tcomb));
    }
+   /* The 0.1.52 classic grTexCombine shadow is stale from here, on BOTH
+    * TMUs: this pair rewrites the bits grTexCombine set on its own TMU, and
+    * ORs the other TMU's extended masks into that TMU's tmuMaskShadow bit,
+    * which a classic grTexCombine there would reset.
+    * [retro3dfx 0.1.106 I5] dropped with RETROGL_EXT_SHADOW off as well: the
+    * classic shadow is always on, and up to 0.1.105 the shadow-off path kept
+    * it - on Napalm that let the TMU1-texture path skip TMU0's passthrough
+    * grTexCombine after a multitextured setup, leaving TMU0 on the
+    * multitexture combine. With the shadow on (the default since 0.1.89)
+    * this is the drop it always made, at the same point. */
+   memset(&fxShadow.sh_tcomb, 0xff, sizeof(fxShadow.sh_tcomb));
    fxMesa->Glide.grTexAlphaCombineExt(tmu, al->SourceA, al->ModeA,
                                       al->SourceB, al->ModeB,
                                       al->SourceC, al->InvertC,
@@ -1007,6 +1027,80 @@ fxForcedLodBias(fxMesaContext fxMesa)
    return (fxMesa && fxMesa->fsaa > 1) ? fxaalb_cur : 0.0f;
 }
 
+/* [retro3dfx 0.1.106 I4] Give a TMU the LOD bias of the GL texture unit whose
+ * texture it samples - the one rule (fxlodbias.h fxlb_pick) every setup path
+ * uses: the application's own GL_TEXTURE_LOD_BIAS_EXT on that unit once it
+ * set one (fxDDTexEnv), else the forced bias, else the bias this board's
+ * Glide opened every TMU with (fxlb_open_bias: 0.5 on a Voodoo 4/5, 0.0 on
+ * the others). Shadowed like the other TMU state: a TMU given the same value
+ * last is not written again (fxSetupShadowReset drops it after a board open
+ * or grGlideSetState, and nothing else in the ICD writes a TMU's bias). Until
+ * the context has written a bias, a dropped shadow is the open-time bias
+ * (fxlb_changed), so a context that asks for no bias writes none at all, as
+ * 0.1.104 did - on every board, whatever its Glide opens with.
+ *
+ * [retro3dfx 0.1.106] fxSetupLodBiasRule is that rule. fxSetupLodBias (below)
+ * skips it where it would do nothing at all: for an idle context - no unit
+ * has an application bias, nothing is forced, no bias was written - the rule
+ * picks the open bias whatever unit a TMU samples, and once a run of it for
+ * TMU t has written nothing, t's shadow holds that bias. Every later run for
+ * t then writes nothing and changes nothing - fxlb_changed turns only the
+ * reset value into the open bias, and t's shadow no longer holds it - until
+ * something changes what the rule sees: a bias written to a TMU (by any
+ * context), a shadow reset, or the application setting a bias (fxDDTexEnv).
+ * Each of those drops sh_lbidle. Nothing else the rule reads changes in a
+ * context's life: lodBiasWritten is set only here, the board type and
+ * MaxTextureLodBias are fixed, and the forced bias is too (FX_LOD_BIAS and
+ * RETROGL_AA_LOD_BIAS are read once, before the first setup; fsaa is set when
+ * the context is created). So the exit leaves out only calls that would have
+ * done nothing, with or without a context switch in between
+ * (tests/native/test_icd_lodbias_exit.c runs both versions through every
+ * case and compares every grTexLodBiasValue) - and such a setup costs a load
+ * and a branch instead of the rule, which 0.1.106-quality ran at every
+ * texture setup. (Skipping it for the whole idle context instead would skip
+ * the reset-to-open step above for a TMU not set up yet, and that TMU's
+ * first setup after the context's first write would write again.) */
+static void fxSetupLodBiasRule(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+   __attribute__((__noinline__));
+
+static void
+fxSetupLodBiasRule(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+{
+   GLcontext *ctx = fxMesa->glCtx;
+   const float open = fxlb_open_bias(fxMesa->type >= GR_SSTTYPE_Voodoo4);
+   const float forced = fxForcedLodBias(fxMesa);
+   const int app_set = unit < 2 && fxMesa->lodBiasSet[unit];
+   const float bias = fxlb_pick(app_set,
+                                app_set ? ctx->Texture.Unit[unit].LodBias : 0.0f,
+                                forced,
+                                (float) ctx->Const.MaxTextureLodBias, open);
+
+   if (tmu < 2 && !fxlb_changed(&fxShadow.sh_lodbias[tmu], bias, open,
+                                !fxMesa->lodBiasWritten)) {
+      if (!fxMesa->lodBiasSet[0] && !fxMesa->lodBiasSet[1] &&
+          forced == 0.0f && !fxMesa->lodBiasWritten)
+         fxShadow.sh_lbidle[tmu] = fxMesa;   /* idle: t's later setups are no-ops */
+      return;
+   }
+   fxMesa->lodBiasWritten = GL_TRUE;
+   fxShadow.sh_lbidle[0] = fxShadow.sh_lbidle[1] = NULL;
+   grTexLodBiasValue(tmu, bias);
+}
+
+static __inline void
+fxSetupLodBias(fxMesaContext fxMesa, GrChipID_t tmu, GLuint unit)
+{
+   if (tmu < 2 && fxShadow.sh_lbidle[tmu] == (void *) fxMesa)
+      return;
+   fxSetupLodBiasRule(fxMesa, tmu, unit);
+}
+
+void
+fxSetupLodBiasChanged(void)
+{
+   fxShadow.sh_lbidle[0] = fxShadow.sh_lbidle[1] = NULL;
+}
+
 static void
 fxTexValidate(GLcontext * ctx, struct gl_texture_object *tObj)
 {
@@ -1463,7 +1557,8 @@ fxGetTexSetConfiguration(GLcontext * ctx,
 /************************* Single Texture Set ***************************/
 
 static void
-fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
+fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj,
+                        GLuint unit /* [retro3dfx 0.1.106 I4] the GL unit tObj is bound to */)
 {
    tfxTexInfo *ti = fxTMGetTexInfo(tObj);
    int tmu;
@@ -1528,17 +1623,14 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
        * bilinear + nearest-mip path), and it cost the Voodoo 5 6000 fill: an
        * A/B/A on .124 (4 chips, 1024x768x32, vsync off, 2026-12-06) read RtCW
        * 52.5 / 63.6 / 52.2 fps and Quake III 94.0 / 97.5 / 94.1 with -0.5 / 0 /
-       * -0.5. 0 is also the spec's mip choice, so the game's own textures
-       * shimmer less, and an application's GL_TEXTURE_LOD_BIAS_EXT (fxDDTexEnv)
-       * is no longer overwritten at every texture setup. FX_LOD_BIAS=<value>
-       * still forces one, for whoever wants the old sharpening. */
-      {
-         float fx_default_lodbias = fxForcedLodBias(fxMesa);
-         if (fx_default_lodbias != 0.0f) {
-            grTexLodBiasValue(GR_TMU0, fx_default_lodbias);
-            grTexLodBiasValue(GR_TMU1, fx_default_lodbias);
-         }
-      }
+       * -0.5. FX_LOD_BIAS=<value> still forces one, for whoever wants the old
+       * sharpening.
+       * [retro3dfx 0.1.106 I4] Both TMUs hold this one texture: both get its
+       * unit's bias by the one rule (fxSetupLodBias) - the application's own
+       * bias wins over a forced one, which up to 0.1.105 overwrote it here at
+       * every setup. */
+      fxSetupLodBias(fxMesa, GR_TMU0, unit);
+      fxSetupLodBias(fxMesa, GR_TMU1, unit);
 
       grTexSource(GR_TMU0, ti->tm[FX_TMU0]->startAddr,
 			    GR_MIPMAPLEVELMASK_ODD, &(ti->info));
@@ -1575,12 +1667,9 @@ fxSetupSingleTMU_NoLock(fxMesaContext fxMesa, struct gl_texture_object *tObj)
       grTexMipMapMode(tmu, ti->mmMode, FXFALSE);
 
       /* [retro3dfx opt/lod-bias] the forced bias on the active TMU, OFF by
-       * default since 0.1.86 (see the double-TMU block above for why). */
-      {
-         float fx_default_lodbias1 = fxForcedLodBias(fxMesa);
-         if (fx_default_lodbias1 != 0.0f)
-            grTexLodBiasValue(tmu, fx_default_lodbias1);
-      }
+       * default since 0.1.86 (see the split block above for why).
+       * [retro3dfx 0.1.106 I4] by the one rule, as the split block */
+      fxSetupLodBias(fxMesa, tmu, unit);
 
       grTexSource(tmu, ti->tm[tmu]->startAddr, GR_MIPMAPLEVELMASK_BOTH, &(ti->info));
    }
@@ -1682,7 +1771,7 @@ fxSetupTextureSingleTMU_NoLock(GLcontext * ctx, GLuint textureset)
 
    fxTexValidate(ctx, tObj);
 
-   fxSetupSingleTMU_NoLock(fxMesa, tObj);
+   fxSetupSingleTMU_NoLock(fxMesa, tObj, textureset);
 
    if (ti->whichTMU == FX_TMU_BOTH)
       tmu = FX_TMU0;
@@ -1895,7 +1984,8 @@ fxSetupTextureSingleTMU(GLcontext * ctx, GLuint textureset)
 static void
 fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
 			struct gl_texture_object *tObj0,
-			struct gl_texture_object *tObj1)
+			struct gl_texture_object *tObj1,
+			GLuint unit0, GLuint unit1 /* [retro3dfx 0.1.106 I4] the GL units tObj0 and tObj1 are bound to */)
 {
 #define T0_NOT_IN_TMU  0x01
 #define T1_NOT_IN_TMU  0x02
@@ -2030,12 +2120,17 @@ fxSetupDoubleTMU_NoLock(fxMesaContext fxMesa,
    grTexClampMode(tmu0, ti0->sClamp, ti0->tClamp);
    grTexFilterMode(tmu0, ti0->minFilt, ti0->maxFilt);
    grTexMipMapMode(tmu0, ti0->mmMode, FXFALSE);
+   /* [retro3dfx 0.1.106 I4] each TMU its own unit's bias, by the rule the
+    * single-texture setup uses. Up to 0.1.105 this path wrote none: a
+    * multitextured pass kept whatever the last write had left. */
+   fxSetupLodBias(fxMesa, tmu0, unit0);
 
    grTexSource(tmu1, ti1->tm[tmu1]->startAddr,
 			 GR_MIPMAPLEVELMASK_BOTH, &(ti1->info));
    grTexClampMode(tmu1, ti1->sClamp, ti1->tClamp);
    grTexFilterMode(tmu1, ti1->minFilt, ti1->maxFilt);
    grTexMipMapMode(tmu1, ti1->mmMode, FXFALSE);
+   fxSetupLodBias(fxMesa, tmu1, unit1);
 
 #undef T0_NOT_IN_TMU
 #undef T1_NOT_IN_TMU
@@ -2069,7 +2164,7 @@ fxSetupTextureDoubleTMU_NoLock(GLcontext * ctx)
    ti1 = fxTMGetTexInfo(tObj1);
    fxTexValidate(ctx, tObj1);
 
-   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1);
+   fxSetupDoubleTMU_NoLock(fxMesa, tObj0, tObj1, 1, 0);   /* tObj0 = unit 1's, tObj1 = unit 0's */
 
    unitsmode = fxGetTexSetConfiguration(ctx, tObj0, tObj1);
 
