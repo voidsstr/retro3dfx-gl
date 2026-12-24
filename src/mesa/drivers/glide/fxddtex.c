@@ -1887,6 +1887,48 @@ fx_trace_tex(void)
    return on;
 }
 
+/* [retro3dfx 0.1.109] A BORDERED image (glTexImage1D/2D border = 1, or
+ * glCopyTexImage2D's, which swrast hands to fxDDTexImage2D) - Glide has no
+ * border texels, and fxIsTexSupported refuses Border > 0, so until 0.1.109 such
+ * a level got no format at all and its draw lost the texture. Strip the border
+ * and keep the interior, as Mesa's later drivers without hardware borders do
+ * (Gallium's st_TexImage strip_texture_border, then core Mesa's
+ * Const.StripTextureBorder): the unpack state is re-pointed at the first
+ * interior texel (SkipPixels/SkipRows + border, RowLength = the full bordered
+ * width when the caller left it 0), the width (and for a 2D image the height)
+ * loses 2 * border, and the level's fields are set again as an unbordered
+ * level of the interior size - so everything after this (the 8:1 rescale, the
+ * store, the generate-mipmap chain, the download) sees an ordinary level.
+ * What this gives up: GL_CLAMP with GL_LINEAR blends with the border texels at
+ * the edge, and here samples the edge texel instead (what this driver already
+ * does for an unbordered GL_CLAMP: the border COLOUR was never implemented);
+ * GL_TEXTURE_BORDER reads 0 and GL_TEXTURE_WIDTH/HEIGHT the interior size; a
+ * later glTexSubImage that reaches into the border is refused by Mesa's own
+ * bounds check (Border is 0 now) instead of writing the border. A 1D image
+ * has no vertical border. Cube faces are not reached (handled above). */
+static void
+fxStripTexBorder(GLcontext *ctx, GLenum target, GLint internalFormat,
+                 GLint *width, GLint *height, GLint *border,
+                 const struct gl_pixelstore_attrib **packing,
+                 struct gl_pixelstore_attrib *own,
+                 struct gl_texture_image *texImage)
+{
+   const GLint b = *border;
+
+   *own = **packing;
+   if (own->RowLength == 0)
+      own->RowLength = *width;
+   own->SkipPixels += b;
+   *width -= 2 * b;
+   if (target != GL_TEXTURE_1D) {
+      own->SkipRows += b;
+      *height -= 2 * b;
+   }
+   *packing = own;
+   *border = 0;
+   _mesa_init_teximage_fields(ctx, target, texImage, *width, *height, 1, 0, internalFormat);
+}
+
 void
 fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
 	       GLint internalFormat, GLint width, GLint height, GLint border,
@@ -1901,6 +1943,7 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
    GLint texelBytes, dstRowStride;
    GLboolean fxtcWas = GL_FALSE;           /* [retro3dfx 0.1.92] force only */
    GLsizei fxtcOldW = 0, fxtcOldH = 0;
+   struct gl_pixelstore_attrib fxbdPack;   /* [retro3dfx 0.1.109] a stripped border's unpack */
 
    if ((TDFX_DEBUG & VERBOSE_TEXTURE) || fx_trace_tex()) {
        fprintf(stderr, "fxDDTexImage2D: id=%d int 0x%x  format 0x%x  type 0x%x  %dx%d border=%d\n",
@@ -1919,6 +1962,17 @@ fxDDTexImage2D(GLcontext * ctx, GLenum target, GLint level,
          fxcfTexImage(ctx, texObj, target, level, internalFormat, width, height,
                       border, format, type, pixels, packing);
       return;
+   }
+
+   /* [retro3dfx 0.1.109] a bordered image keeps its interior (fxStripTexBorder) */
+   if (border > 0 && (target == GL_TEXTURE_1D || target == GL_TEXTURE_2D)) {
+      fxStripTexBorder(ctx, target, internalFormat, &width, &height, &border,
+                       &packing, &fxbdPack, texImage);
+      if (fx_trace_tex()) {
+         fprintf(stderr, "fxDDTexImage2D: id=%d border stripped, %dx%d interior kept\n",
+                 texObj->Name, width, height);
+         fflush(stderr);
+      }
    }
 
    if (!fxIsTexSupported(target, internalFormat, texImage)) {
