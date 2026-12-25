@@ -46,6 +46,7 @@
 #include "fxstrip.h"    /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
 #include "fxd3psse.h"   /* [retro3dfx 0.1.105 candidate] RETROGL_D3PALSSE */
 #include "fxlodbias.h"  /* [retro3dfx 0.1.106 I4] the LOD bias rule */
+#include "fxc36.h"      /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 */
 
 /* [retro3dfx] Glide state shadow cache.
  *
@@ -510,6 +511,15 @@ unsigned long fxnv_unknown;  /* combiner draws dropped: they write R, G or B */
 unsigned long fxnv_soft;     /* software-fallback bits under combiners, converted */
 unsigned long fxnv_softdrop; /* of those, draws dropped (they write R, G or B) */
 unsigned long fxnv_culled;   /* [S5] RETROGL_NV10=ratio: P4s with F = 0, and their P5s, not drawn */
+/* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 (fxc36.h): the switch (opt-in,
+ * off = 0.1.109-border's setup exactly), and for the totals line: pipeline
+ * runs looked at, eligible, eligible with one colour, texture setups asked
+ * for the constant, setups that put it in force, setups C36 raised itself
+ * (the constant in force, a draw that is not constant), constant-register
+ * rewrites, draws drawn with the constant in force */
+int fxc36_on = 0, fxc36_known = 1;
+unsigned long fxc36_draws, fxc36_eligible_n, fxc36_const_n, fxc36_armed, fxc36_chosen;
+unsigned long fxc36_forced, fxc36_revalued, fxc36_cdraws;
 
 void
 fxDoom3ReadSwitches(void)
@@ -585,6 +595,10 @@ fxDoom3ReadSwitches(void)
     * for DOOM 3's NV10 back end. Opt-in: unset, 0, off or an unknown value
     * installs nothing (fxdd.c fxDDInitExtensions) - the ICD is 0.1.105's */
    fxnv10_mode_cur = fxnv10_mode(getenv("RETROGL_NV10"), &fxnv10_known);
+   /* [retro3dfx 0.1.110-c36 candidate] fxc36.h: a constant colour on the
+    * two-unit draws whose byte colours are all one value. Opt-in: unset, 0,
+    * off or an unknown value is 0.1.109-border's setup */
+   fxc36_on = fxdm_offon(getenv("RETROGL_C36"), &fxc36_known) == FXDM_ON;
 }
 int fxtnlc_known = 1;
 int fxtnlc2_known = 1;  /* [retro3dfx 0.1.105 candidate] RETROGL_COMPACT2 held a known word */
@@ -1953,6 +1967,9 @@ fxSetupTextureSingleTMU_NoLock(GLcontext * ctx, GLuint textureset)
 	 fprintf(stderr, "fxSetupTextureSingleTMU_NoLock: %x Texture.EnvMode not yet supported\n",
 		 ctx->Texture.Unit[textureset].EnvMode);
       }
+      /* [0.1.110-c36] no combine sent: the one in force stays, and so does
+       * what fxRunPipeline knows about it */
+      fxMesa->c36cur = fxMesa->c36prev;
       return;
    }
 
@@ -2188,6 +2205,16 @@ fxSetupTextureDoubleTMU_NoLock(GLcontext * ctx)
       localc = GR_COMBINE_LOCAL_ITERATED;
    else
       localc = GR_COMBINE_LOCAL_CONSTANT;
+
+   /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: fxRunPipeline found this
+    * draw's colours all one value, and nothing else reads the constant
+    * register (fxc36.h fxc36_eligible): the local colour and alpha are that
+    * constant, set below - the colour combine no longer reads the iterated
+    * colour, so Glide sends no PARGB */
+   if (fxMesa->c36arm) {
+      locala = GR_COMBINE_LOCAL_CONSTANT;
+      localc = GR_COMBINE_LOCAL_CONSTANT;
+   }
 
 
    if (TDFX_DEBUG & (VERBOSE_DRIVER | VERBOSE_TEXTURE))
@@ -2446,6 +2473,7 @@ fxSetupTextureDoubleTMU_NoLock(GLcontext * ctx)
       }
    default:
       fprintf(stderr, "fxSetupTextureDoubleTMU_NoLock: Unexpected dual texture mode encountered\n");
+      fxMesa->c36cur = fxMesa->c36prev;   /* [0.1.110-c36] no combine sent */
       return;
    }
 
@@ -2473,6 +2501,31 @@ fxSetupTextureDoubleTMU_NoLock(GLcontext * ctx)
                 tex1.FactorAlpha,
                 tex1.InvertRGB,
                 tex1.InvertAlpha);
+   /* [retro3dfx 0.1.110-c36 candidate] the constant the local colour reads.
+    * Nothing else on this path uses the register: GL_BLEND (the one
+    * environment that does, FX_UM_E0_REPLACE | FX_UM_E1_BLEND) is never
+    * eligible */
+   if (fxMesa->c36arm) {
+      grConstantColorValue(fxMesa->c36armval);
+      fxMesa->c36cur = 1;
+      fxMesa->c36val = fxMesa->c36armval;
+      fxMesa->c36tmu = -1;
+      fxc36_chosen++;
+   }
+}
+
+/* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: the constant in force, a
+ * draw of another constant colour - only the register the combine reads is
+ * rewritten (fxtris.c fxc36_pre, FXC36_REVALUE): no combine, no texture setup */
+void
+fxc36Revalue(fxMesaContext fxMesa, GLuint abgr)
+{
+   if (fxMesa->c36tmu < 0)
+      grConstantColorValue(abgr);
+   else
+      fx_sh_grConstantColorValueExt(fxMesa, (GrChipID_t) fxMesa->c36tmu, abgr);
+   fxMesa->c36val = abgr;
+   fxc36_revalued++;
 }
 
 /************************* No Texture ***************************/
@@ -2564,6 +2617,16 @@ fxSetupTexture_NoLock(GLcontext * ctx)
     * itself, before that face's triangles (fxcube.c, fxSetupTextureFace) */
    if (fxMesa->d3state == FXD3S_CUBE && !fxMesa->cfFaceSetup)
       return;
+
+   /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: every path below sends
+    * its own colour combine, iterated unless the two-TMU path puts the
+    * constant in force (c36cur = 1 there); a path that returns before its
+    * combine puts c36prev back. Off, c36arm is never set and nothing reads
+    * these */
+   if (fxc36_on > 0) {
+      fxMesa->c36prev = fxMesa->c36cur;
+      fxMesa->c36cur = 0;
+   }
 
    /* [retro3dfx 0.1.107-nv10 candidate] a combiner draw S1 draws with source
     * alpha 0 (fxnv10.h fxnv_s1_fallback); [S3] the kinds with a program of

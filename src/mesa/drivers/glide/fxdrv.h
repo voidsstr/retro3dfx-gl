@@ -499,6 +499,14 @@ struct tfxMesaContext
    GLuint texBindNumber;
    GLint tmuSrc;
    GLuint lastUnitsMode;
+   /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 (fxc36.h): c36arm/c36armval -
+    * what fxRunPipeline asks the texture setup it is about to run for (the
+    * constant, and its colour; 0 at every other setup); c36cur/c36val - the
+    * last texture setup put the constant in force, with that colour, on the
+    * classic path or (Napalm) on TMU c36tmu; c36use - set only while the
+    * Napalm double setup builds the iterated TMU's environment */
+   GLuint c36arm, c36armval, c36cur, c36val, c36use, c36prev;
+   GLint c36tmu;
    GLuint freeTexMem[FX_NUM_TMU];
    MemRange *tmPool;
    MemRange *tmFree[FX_NUM_TMU];
@@ -1190,6 +1198,11 @@ extern int fxcull_on, fxcull_known;
 extern int fxtexrnd_known;   /* [retro3dfx 0.1.105 candidate] main/texround16.h */
 extern GLboolean _mesa_texstore_round16;   /* main/texstore.c; also in texstore.h */
 extern int fxubcol_on, fxubcol_known;   /* [retro3dfx 0.1.103 candidate] fxubcol.h */
+/* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 (fxc36.h; fxsetup.c, fxtris.c) */
+extern int fxc36_on, fxc36_known;
+extern unsigned long fxc36_draws, fxc36_eligible_n, fxc36_const_n, fxc36_armed, fxc36_chosen;
+extern unsigned long fxc36_forced, fxc36_revalued, fxc36_cdraws;
+void fxc36Revalue(fxMesaContext fxMesa, GLuint abgr);
 extern unsigned long fxcull_tris, fxcull_dropped;
 extern int fxtri_mode_cur, fxtri_known;   /* [retro3dfx 0.1.101 candidate] fxtrilin.h */
 /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS (fxstrip.h, fxtris.c) */

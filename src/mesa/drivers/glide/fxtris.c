@@ -45,6 +45,7 @@
 #include "fxdrv.h"
 #include "fxcull.h"        /* [retro3dfx 0.1.101 candidate] RETROGL_CULL */
 #include "fxstrip.h"       /* [retro3dfx 0.1.102 candidate] RETROGL_STRIPS */
+#include "fxc36.h"         /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 */
 
 
 GLboolean fxMultipass_ColorSum (GLcontext *ctx, GLuint pass);
@@ -1526,6 +1527,66 @@ void fxDDChooseRenderState(GLcontext *ctx)
 /*                Runtime render state and callbacks                  */
 /**********************************************************************/
 
+/* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36 (fxc36.h): what this draw
+ * asks of its texture setup, before fxSetupFXUnits runs it. The constant is
+ * only CHOSEN in a setup that is pending anyway; with the constant in force
+ * a draw that is not one colour redoes the setup (FXC36_FORCE, the one
+ * validation C36 adds) and a draw of another colour rewrites the register
+ * (FXC36_REVALUE). The colours are the client's bytes: the emit packs these
+ * same bytes (fxvbtmp.h fxubcol_pack), or the floats made from them, which
+ * come back to the same bytes (tests/native/test_icd_ubcolor.c) */
+static void
+fxc36_pre(GLcontext *ctx)
+{
+   fxMesaContext fxMesa = FX_CONTEXT(ctx);
+   struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+   fxc36_facts f;
+   unsigned val = 0;
+   int i, want = 0;
+
+   fxc36_draws++;
+   f.fallback = fxMesa->fallback != 0;
+   f.render = ctx->RenderMode == GL_RENDER;
+   f.lighting = ctx->Light.Enabled;
+   f.colorsum = NEED_SECONDARY_COLOR(ctx);
+   f.vprogram = ctx->VertexProgram._Enabled;
+   f.d3state = (int) fxMesa->d3state;
+   f.nv = ctx->NVCombine.enabled != 0;
+   f.two_tmus = fxMesa->haveTwoTMUs;
+   for (i = 0; i < 2; i++) {
+      const struct gl_texture_unit *u = &ctx->Texture.Unit[i];
+      f.unit_tex[i] = (u->_ReallyEnabled & (TEXTURE_1D_BIT | TEXTURE_2D_BIT)) != 0;
+      f.unit_other[i] = (u->_ReallyEnabled & ~(TEXTURE_1D_BIT | TEXTURE_2D_BIT)) != 0;
+      f.env[i] = u->EnvMode;
+   }
+   f.ub = VB->ColorUB != NULL && VB->ColorPtr[0] == VB->ColorUBVec;
+   if (fxc36_eligible(&f)) {
+      fxc36_eligible_n++;
+      want = fxc36_scan_ub(VB->ColorUB, VB->ColorUBStride, VB->ColorUBSize, VB->Count, &val);
+      if (want)
+         fxc36_const_n++;
+   }
+   switch (fxc36_decide(want, val, (fxMesa->new_state & FX_NEW_TEXTURING) != 0,
+                        (int) fxMesa->c36cur, fxMesa->c36val, !f.fallback)) {
+   case FXC36_ARM:
+      fxMesa->c36arm = (GLuint) want;
+      fxMesa->c36armval = val;
+      if (want)
+         fxc36_armed++;
+      break;
+   case FXC36_FORCE:
+      fxMesa->new_state |= FX_NEW_TEXTURING;
+      fxMesa->c36arm = 0;
+      fxc36_forced++;
+      break;
+   case FXC36_REVALUE:
+      fxc36Revalue(fxMesa, val);
+      break;
+   default:
+      break;
+   }
+}
+
 static void fxRunPipeline( GLcontext *ctx )
 {
    fxMesaContext fxMesa = FX_CONTEXT(ctx);
@@ -1584,8 +1645,19 @@ static void fxRunPipeline( GLcontext *ctx )
       return;
    }
 
+   /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: off, none of this runs */
+   if (fxc36_on > 0)
+      fxc36_pre(ctx);
+
    if (fxMesa->new_state)
       fxSetupFXUnits(ctx);
+
+   if (fxc36_on > 0) {
+      /* the request is for this draw's setup only */
+      fxMesa->c36arm = 0;
+      if (fxMesa->c36cur)
+         fxc36_cdraws++;
+   }
 
    if (!fxMesa->fallback) {
       if (new_gl_state & _FX_NEW_RENDERSTATE)

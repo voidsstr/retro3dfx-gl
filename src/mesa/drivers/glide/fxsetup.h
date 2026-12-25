@@ -192,7 +192,16 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
 
    ifmt = ti->baseLevelInternalFormat;
 
-   if (iterated) {
+   if (iterated && fxMesa->c36use) {
+      /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: the first TMU of a
+       * two-unit draw whose colours are all one value (fxc36.h) reads that
+       * colour from its own constant register, set below - no combine reads
+       * the iterated colour, so Glide sends no PARGB. Only MODULATE,
+       * REPLACE, DECAL and ADD get here: GL_BLEND and GL_COMBINE use this
+       * register for the environment colour */
+      locala = GR_CMBX_TMU_CALPHA;
+      localc = GR_CMBX_TMU_CCOLOR;
+   } else if (iterated) {
       /* we don't have upstream TMU */
       locala = GR_CMBX_ITALPHA;
       localc = GR_CMBX_ITRGB;
@@ -663,6 +672,10 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
 	 fprintf(stderr, "fxSetupTextureEnvNapalm_NoLock: %x Texture.EnvMode not yet supported\n",
 		 texUnit->EnvMode);
       }
+      /* [0.1.110-c36] no combine sent: the one in force stays, and so does
+       * what fxRunPipeline knows about it (c36use is never set here: the
+       * environments it is set for are all handled above) */
+      fxMesa->c36cur = fxMesa->c36prev;
       return;
    }
 
@@ -709,6 +722,16 @@ fxSetupTextureEnvNapalm_NoLock(GLcontext * ctx, GLuint textureset, GLuint tmu, G
          alphaComb.Shift = 1;
    }
    fx_sh_grTexCombineExtPair(fxMesa, tmu, &alphaComb, &colorComb);
+   /* [retro3dfx 0.1.110-c36 candidate] the constant the TMU's local colour
+    * reads (after the pair, as GL_BLEND sets its environment colour after
+    * choosing the sources) */
+   if (iterated && fxMesa->c36use) {
+      fx_sh_grConstantColorValueExt(fxMesa, tmu, fxMesa->c36armval);
+      fxMesa->c36cur = 1;
+      fxMesa->c36val = fxMesa->c36armval;
+      fxMesa->c36tmu = (GLint) tmu;
+      fxc36_chosen++;
+   }
 }
 
 
@@ -881,7 +904,11 @@ fxSetupTextureDoubleTMUNapalm_NoLock(GLcontext * ctx)
    fxMesa->tmuSrc = FX_TMU_BOTH;
 
    /* OpenGL vs Glide texture pipeline */
+   /* [retro3dfx 0.1.110-c36 candidate] RETROGL_C36: unit 0's environment, on
+    * TMU1, is the one that reads the fragment colour (fxc36.h) */
+   fxMesa->c36use = fxMesa->c36arm;
    fxSetupTextureEnvNapalm_NoLock(ctx, 0, 1, GL_TRUE);
+   fxMesa->c36use = 0;
    fxSetupTextureEnvNapalm_NoLock(ctx, 1, 0, GL_FALSE);
 }
 

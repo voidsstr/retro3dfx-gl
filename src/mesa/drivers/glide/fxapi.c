@@ -1020,6 +1020,12 @@ fxMesaCreateContext(GLuint win,
          fxubcol_on ? "a GL_UNSIGNED_BYTE colour array goes into the vertex as its own bytes"
                       " when only the emit reads it (floats made otherwise)"
                     : "every colour array is converted to floats and packed back");
+ /* [retro3dfx 0.1.110-c36 candidate] fxc36.h, opt-in */
+ rgl_log("c36: RETROGL_C36=%d%s (fxc36.h) - %s", fxc36_on,
+         fxc36_known ? "" : " [unknown value: 0 applies]",
+         fxc36_on ? "a two-unit draw whose byte colours are all one value takes them from the"
+                    " constant register, chosen in a texture setup that is pending anyway"
+                  : "every draw reads the iterated colour (0.1.109-border)");
  /* [retro3dfx 0.1.100] fxlsplit.h: the vertex mode's light term cut where the
   * chip's interpolation of it is off */
  rgl_log("doom3: RETROGL_LIGHTSPLIT=%d%s (fxlsplit.h) - %s", fxls_mode_cur == FXDM_ON,
@@ -1601,6 +1607,14 @@ fxMesaDestroyContext(fxMesaContext fxMesa)
               (unsigned long) (tnl->ColorUBDeferred >= tnl->ColorUBMade
                                ? tnl->ColorUBDeferred - tnl->ColorUBMade : 0));
    }
+   /* [retro3dfx 0.1.110-c36 candidate] fxc36.h RETROGL_C36: the process totals */
+   if (fxc36_on)
+      rgl_log("c36 totals: %lu pipeline run(s), %lu eligible, %lu of them one colour; %lu setup(s)"
+              " asked for the constant, %lu put it in force; %lu setup(s) redone for a draw that"
+              " was not one colour (the validations C36 adds), %lu constant rewrite(s); %lu draw(s)"
+              " with the constant in force",
+              fxc36_draws, fxc36_eligible_n, fxc36_const_n, fxc36_armed, fxc36_chosen,
+              fxc36_forced, fxc36_revalued, fxc36_cdraws);
    /* [retro3dfx 0.1.95] tnl/t_vboguard.h: the vertex-buffer guard's process
     * totals (always printed: "0, 0" says it caught nothing) */
    rgl_log("vbo guard totals: RETROGL_VBO=%s (vertex buffers %s) - %.0f draw(s) read the "
