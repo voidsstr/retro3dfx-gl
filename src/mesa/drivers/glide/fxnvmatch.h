@@ -968,6 +968,67 @@ struct fxnvm_entry {
    int kind, variant;
 };
 
+/* [retro3dfx 0.1.111-nv10memo candidate] step 0: the program memo.
+ *
+ * The structural cache above saves the matcher, not the key: every classify
+ * whose serial moved - every draw in DOOM 3, which sets each pass's program
+ * again (P1, P2, P3, P4, P5 per interaction) - walks the liveness, builds the
+ * 36-word key and hashes it byte by byte. On .124 (perf_1225/icd0108s6,
+ * ratio mode) that is fxnvClassify 2.3 % + fxnvm_mark_read 0.7 % of the
+ * profile, about 1.8 us a draw over 4.3 M draws.
+ *
+ * With memo_on, a lookup first compares the state's PROGRAM - every member
+ * the key can read: enabled, colorSumClamp, numGeneral, the general
+ * combiners below numGeneral and the final combiner; never the constants
+ * (the key never reads them) nor the serial - and the mask with the last
+ * FXNVM_MEMO programs that went through the key. A program equal to one of
+ * them has that one's key, word for word (the key is a function of the mask
+ * and of those members alone: liveness reads no stage at or above
+ * numGeneral, fxnvm_writer). The memo keeps WHERE its key was found (the
+ * cache entry) and that entry's generation, and answers only while the
+ * entry still holds it: then the key path would have found exactly that
+ * entry (a key is in the cache at most once; it is inserted only on a miss)
+ * and changed nothing. So a memo answer is the key path's answer - kind,
+ * variant, hash, the cache untouched - and lookups is counted as the key
+ * path counts it. An entry rewritten since (an eviction) makes the memo
+ * stale: the key path runs, and its answer replaces the stale memo. */
+#define FXNVM_MEMO 16
+
+struct fxnvm_memo {
+   int used;
+   unsigned int mask;
+   int slot;                        /* the cache entry its key is in */
+   unsigned long gen;               /* that entry's generation then */
+   struct fxnv_state prog;          /* the state; only its program is compared */
+};
+
+/* the program of a and b (fxnvm_memo above): 1 when equal */
+static __inline int
+fxnvm_prog_same(const struct fxnv_state *a, const struct fxnv_state *b)
+{
+   const unsigned int *x, *y;
+   size_t i, n;
+   int ng = a->numGeneral;
+   if (a->enabled != b->enabled || a->colorSumClamp != b->colorSumClamp
+       || ng != b->numGeneral)
+      return 0;
+   if (ng < 1 || ng > FXNV_MAX_GENERAL)
+      ng = FXNV_MAX_GENERAL;
+   x = (const unsigned int *) (const void *) a->stage;
+   y = (const unsigned int *) (const void *) b->stage;
+   n = sizeof(a->stage[0]) * (size_t) ng / sizeof(unsigned int);
+   for (i = 0; i < n; i++)
+      if (x[i] != y[i])
+         return 0;
+   x = (const unsigned int *) (const void *) a->fin;
+   y = (const unsigned int *) (const void *) b->fin;
+   n = sizeof(a->fin) / (sizeof(unsigned int));
+   for (i = 0; i < n; i++)
+      if (x[i] != y[i])
+         return 0;
+   return 1;
+}
+
 /* one per context (fxdrv.h tfxMesaContext.nvm) */
 struct fxnvm_ctx {
    /* the last decision: kept while the state's serial and the mask hold */
@@ -985,6 +1046,16 @@ struct fxnvm_ctx {
    unsigned int raw;                /* fx_check_IsInHardware's fallback bits */
    int soft;                        /* they were converted */
    struct fxnvm_arena ar;
+   /* [retro3dfx 0.1.111-nv10memo candidate] the program memo (below):
+    * memo_on is RETROGL_NV10MEMO (fxnvdraw.c), set once at the context's
+    * install. sgen[] is every cache entry's generation, bumped whenever the
+    * entry is written - in both modes, so a memo can tell that the entry its
+    * key was found in still holds that key. */
+   int memo_on;
+   int mnext, mlast;
+   unsigned long gen, sgen[FXNVM_CACHE];
+   unsigned long memo_hits, memo_made, memo_stale;
+   struct fxnvm_memo m[FXNVM_MEMO];
 };
 
 /* The kind of the current state under the mask (and *variant, *hash): from the
@@ -995,10 +1066,36 @@ fxnvm_classify(struct fxnvm_ctx *c, const struct fxnv_state *s, unsigned int mas
 {
    unsigned int key[FXNVM_KEYW], h;
    int i, j;
+   int mj = -1;
    mask &= 15u;
    if (c->lastValid && c->lastState == s && c->lastSerial == s->serial && c->lastMask == mask)
       return c->kind;
    c->lookups++;
+   if (c->memo_on) {                /* [0.1.111-nv10memo] step 0 */
+      int k;
+      for (k = 1; k <= FXNVM_MEMO; k++) {
+         const int t = (c->mlast + k) % FXNVM_MEMO;
+         const struct fxnvm_memo *m = &c->m[t];
+         if (!m->used || m->mask != mask || !fxnvm_prog_same(&m->prog, s))
+            continue;
+         if (c->sgen[m->slot] != m->gen) {
+            c->memo_stale++;
+            mj = t;                  /* the key path's answer replaces it */
+            break;
+         }
+         c->memo_hits++;
+         c->mlast = t;
+         i = m->slot;
+         c->kind = c->e[i].kind;
+         c->variant = c->e[i].variant;
+         c->hash = c->e[i].hash;
+         c->lastState = s;
+         c->lastSerial = s->serial;
+         c->lastMask = mask;
+         c->lastValid = 1;
+         return c->kind;
+      }
+   }
    fxnvm_key(s, mask, key);
    h = fxnvm_hash(key);
    for (i = 0; i < c->fill; i++) {
@@ -1018,6 +1115,7 @@ fxnvm_classify(struct fxnvm_ctx *c, const struct fxnv_state *s, unsigned int mas
       e->hash = h;
       e->kind = fxnvm_match(&c->ar, s, mask, &e->variant);
       i = c->next;
+      c->sgen[i] = ++c->gen;        /* [0.1.111-nv10memo] the entry changed */
       c->next = (c->next + 1) % FXNVM_CACHE;
       if (c->fill < FXNVM_CACHE)
          c->fill++;
@@ -1029,6 +1127,21 @@ fxnvm_classify(struct fxnvm_ctx *c, const struct fxnv_state *s, unsigned int mas
    c->lastSerial = s->serial;
    c->lastMask = mask;
    c->lastValid = 1;
+   if (c->memo_on) {                /* [0.1.111-nv10memo] remember where the key is */
+      struct fxnvm_memo *m;
+      if (mj < 0) {
+         mj = c->mnext;
+         c->mnext = (c->mnext + 1) % FXNVM_MEMO;
+      }
+      m = &c->m[mj];
+      m->used = 1;
+      m->mask = mask;
+      m->slot = i;
+      m->gen = c->sgen[i];
+      m->prog = *s;
+      c->mlast = mj;
+      c->memo_made++;
+   }
    return c->kind;
 }
 

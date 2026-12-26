@@ -86,6 +86,10 @@ static unsigned long nvd_prog[7];                /* [S3] drawn with a program: n
                                                     * [S4] and 12 */
 static unsigned long nvd_soft, nvd_softdrop;     /* draws: a converted fallback */
 static unsigned long nvd_lookups, nvd_misses;    /* the matcher's, destroyed contexts */
+/* [retro3dfx 0.1.111-nv10memo candidate] RETROGL_NV10MEMO (fxnvmatch.h's
+ * program memo), opt-in, read once; its counters over destroyed contexts */
+static int nvd_memo_read, nvd_memo_on, nvd_memo_known;
+static unsigned long nvd_memo_hits, nvd_memo_made, nvd_memo_stale;
 static unsigned long nvd_cull;                   /* [S5] runs the ratio mode did not draw */
 #define NVD_UNK 8
 static unsigned int nvd_unk_hash[NVD_UNK];       /* the first 8 unknown programs */
@@ -1666,11 +1670,27 @@ fxnvInstall(GLcontext *ctx, int advertised)
             rgl_log("nv10: RETROGL_NV10_TRACE=%s could not be opened for writing - NO TRACE", p);
       }
    }
+   if (!nvd_memo_read) {
+      nvd_memo_on = fxdm_offon(getenv("RETROGL_NV10MEMO"), &nvd_memo_known) == FXDM_ON;
+      nvd_memo_read = 1;
+   }
    if (advertised && !fxMesa->nvm) {
       fxMesa->nvm = (struct fxnvm_ctx *) CALLOC(sizeof(struct fxnvm_ctx));
       if (!fxMesa->nvm)
          rgl_log("nv10: no memory for the matcher (%u bytes) - draws under combiners take "
                  "S1's rule and are counted only as draws", (unsigned) sizeof(struct fxnvm_ctx));
+      else {
+         fxMesa->nvm->memo_on = nvd_memo_on;
+         /* [0.1.111-nv10memo] */
+         rgl_log("nv10 memo: RETROGL_NV10MEMO=%d%s (fxnvmatch.h) - %s", nvd_memo_on,
+                 nvd_memo_known ? "" : " [unknown value: 0 applies]",
+                 nvd_memo_on ? "a draw whose combiner program (constants aside) and colour "
+                               "mask equal one of the last 16 classified takes that one's "
+                               "answer while its cache entry still holds the key; the key is "
+                               "not rebuilt"
+                             : "every classify whose serial moved builds and hashes the key "
+                               "(0.1.108-int)");
+      }
    }
    if (advertised || nvt_f) {
       if (!nvd_prev)
@@ -1700,6 +1720,9 @@ fxnvDestroy(fxMesaContext fxMesa)
    if (c) {
       nvd_lookups += c->lookups;
       nvd_misses += c->misses;
+      nvd_memo_hits += c->memo_hits;
+      nvd_memo_made += c->memo_made;
+      nvd_memo_stale += c->memo_stale;
    }
    if (fxnv10_adv) {
       struct nvt_s u;
@@ -1734,6 +1757,11 @@ fxnvDestroy(fxMesaContext fxMesa)
               nvd_zero, nvd_drop, nvd_rm, nvd_sw, nvd_odd, nvd_nomem, u.b,
               nvd_lookups, nvd_misses, nvd_soft, nvd_softdrop, fxnv_soft,
               fxnv_zero, fxnv_unknown, fxnv_softdrop);
+      /* [0.1.111-nv10memo] fxnvmatch.h's program memo (0 of N when off) */
+      rgl_log("nv10 memo totals: RETROGL_NV10MEMO=%d - %lu of the classifier's %lu lookup(s) "
+              "answered by the program memo (no key built), %lu memo(s) made, %lu found stale "
+              "(their cache entry rewritten since)",
+              nvd_memo_on, nvd_memo_hits, nvd_lookups, nvd_memo_made, nvd_memo_stale);
       /* [S3] fxnvhw.h's programs, and the palette owner (fxnvsetup.h, fxsetup.c) */
       rgl_log("nv10 programs: drawn p1 %lu, a %lu, a unpaletted %lu, p3/p5 %lu, p2 %lu, p2 per "
               "vertex %lu; texture setups p1 %lu, a %lu, a unpaletted %lu, p3/p5 %lu, p2 %lu; "
